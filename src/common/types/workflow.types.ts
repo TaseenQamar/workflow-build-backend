@@ -1,0 +1,73 @@
+export type NodeType =
+  | 'webhook'
+  | 'chat_trigger'
+  | 'http'
+  | 'ai'
+  | 'ai_agent'
+  | 'chat_model'
+  | 'memory'
+  | 'tool'
+  | 'email'
+  | 'slack'
+  | 'condition'
+  | 'delay'
+  | 'code'
+  | 'n8n'
+  | 'spreadsheet';
+
+export const CONFIG_NODE_TYPES: NodeType[] = ['chat_model', 'memory', 'tool'];
+
+export function isConfigNodeType(type: string): boolean {
+  return CONFIG_NODE_TYPES.includes(type as NodeType);
+}
+
+export interface NodePosition {
+  x: number;
+  y: number;
+}
+
+export interface WorkflowNode {
+  id: string;
+  type: NodeType;
+  label: string;
+  position: NodePosition;
+  data: Record<string, unknown>;
+}
+
+export interface WorkflowConnection {
+  from: string;
+  to: string;
+  output?: string;
+  /** flow = main execution path, config = sub-node attachment */
+  kind?: 'flow' | 'config';
+  /** Target input port for config connections (chatModel, memory, tool) */
+  targetPort?: string;
+}
+
+export interface WorkflowDefinition {
+  nodes: WorkflowNode[];
+  connections: WorkflowConnection[];
+  settings?: Record<string, unknown>;
+}
+
+export interface ExecutionContext {
+  executionId: string;
+  workflowId: string;
+  data: Record<string, unknown>;
+  variables: Record<string, unknown>;
+  definition?: WorkflowDefinition;
+}
+
+export interface NodeResult {
+  output: Record<string, unknown>;
+  branch?: string;
+  error?: string;
+}
+
+export interface NodeHandler {
+  readonly type: NodeType;
+  execute(
+    node: WorkflowNode,
+    context: ExecutionContext,
+  ): Promise<NodeResult>;
+}
