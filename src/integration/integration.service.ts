@@ -120,10 +120,10 @@ export class IntegrationService {
       defaultProvider,
       demoMode: !openai.configured && !gemini.configured,
       message: !openai.configured && !gemini.configured
-        ? 'No AI API key — demo mode. Settings se OpenAI ya Gemini key add karein'
+        ? 'No AI API key — demo mode. Add an OpenAI or Gemini key in Settings'
         : activeConfigured
-          ? `Active: ${defaultProvider === 'gemini' ? 'Google Gemini' : 'OpenAI'} — chat isi se chalega`
-          : `${defaultProvider === 'gemini' ? 'Gemini' : 'OpenAI'} selected hai lekin uski key missing — doosri provider ki key set karein ya provider change karein`,
+          ? `Active: ${defaultProvider === 'gemini' ? 'Google Gemini' : 'OpenAI'} — chat will use this provider`
+          : `${defaultProvider === 'gemini' ? 'Gemini' : 'OpenAI'} is selected but its key is missing — add the key or switch provider`,
     };
   }
 
