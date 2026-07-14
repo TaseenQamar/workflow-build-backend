@@ -37,7 +37,12 @@ export class OpenAiProvider {
       const err = await res.text();
       if (res.status === 429 && err.includes('insufficient_quota')) {
         throw new Error(
-          'OpenAI quota exceeded. Check billing/credits on platform.openai.com, or use a Gemini key in Settings.',
+          'OpenAI quota exceeded. Add billing/credits at platform.openai.com, or switch Default AI Provider to Gemini in Settings.',
+        );
+      }
+      if (res.status === 429) {
+        throw new Error(
+          'OpenAI rate limit (429). Wait a moment and try again.',
         );
       }
       throw new Error(`OpenAI API error: ${res.status} ${err}`);

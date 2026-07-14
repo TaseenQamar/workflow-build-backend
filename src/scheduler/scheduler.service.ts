@@ -5,7 +5,6 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   WORKFLOW_QUEUE,
-  WorkflowJobData,
 } from '../execution/execution.processor';
 import { ExecutionService } from '../execution/execution.service';
 
@@ -20,7 +19,7 @@ export class SchedulerService implements OnModuleInit {
   ) {}
 
   onModuleInit() {
-    this.logger.log('Scheduler service initialized');
+    this.logger.log('Scheduler service initialized (timezone-aware)');
   }
 
   @Cron(CronExpression.EVERY_MINUTE)
@@ -32,12 +31,26 @@ export class SchedulerService implements OnModuleInit {
     });
 
     for (const schedule of schedules) {
-      if (this.shouldRun(schedule.cron, schedule.lastRunAt, now)) {
-        this.logger.log(`Running scheduled workflow: ${schedule.workflow.name}`);
+      if (
+        this.shouldRun(
+          schedule.cron,
+          schedule.lastRunAt,
+          now,
+          schedule.timezone || 'Asia/Karachi',
+        )
+      ) {
+        this.logger.log(
+          `Running scheduled workflow: ${schedule.workflow.name} (${schedule.cron} ${schedule.timezone})`,
+        );
 
         await this.executionService.runWorkflow(
           schedule.workflowId,
-          { _scheduled: true, cron: schedule.cron },
+          {
+            _scheduled: true,
+            cron: schedule.cron,
+            timezone: schedule.timezone,
+            scheduledAt: now.toISOString(),
+          },
           { async: true },
         );
 
@@ -51,7 +64,7 @@ export class SchedulerService implements OnModuleInit {
 
   create(workflowId: string, cron: string, timezone = 'Asia/Karachi') {
     return this.prisma.schedule.create({
-      data: { workflowId, cron, timezone },
+      data: { workflowId, cron, timezone, active: true },
     });
   }
 
@@ -61,15 +74,86 @@ export class SchedulerService implements OnModuleInit {
     });
   }
 
+  /**
+   * Supports common crons:
+   *  - `M H * * *`  daily at H:M in timezone
+   *  - `* * * * *` every minute
+   *  - `0 * * * *` hourly
+   */
   private shouldRun(
     cron: string,
     lastRun: Date | null,
     now: Date,
+    timezone: string,
   ): boolean {
-    if (!lastRun) return cron === '* * * * *';
-    const diffMs = now.getTime() - lastRun.getTime();
-    if (cron === '* * * * *') return diffMs >= 60_000;
-    if (cron === '0 * * * *') return diffMs >= 3_600_000;
-    return diffMs >= 300_000;
+    const parts = cron.trim().split(/\s+/);
+    if (parts.length < 5) return false;
+
+    const [minPart, hourPart] = parts;
+    const local = this.zonedParts(now, timezone);
+
+    if (cron.trim() === '* * * * *') {
+      if (!lastRun) return true;
+      return now.getTime() - lastRun.getTime() >= 55_000;
+    }
+
+    if (minPart === '0' && hourPart === '*') {
+      // top of every hour
+      if (local.minute !== 0) return false;
+      return !this.alreadyRanThisLocalMinute(lastRun, now, timezone);
+    }
+
+    const wantMinute = Number(minPart);
+    const wantHour = Number(hourPart);
+    if (Number.isNaN(wantMinute) || Number.isNaN(wantHour)) {
+      // fallback: every 5 min if unknown pattern already ran once
+      if (!lastRun) return false;
+      return now.getTime() - lastRun.getTime() >= 300_000;
+    }
+
+    if (local.hour !== wantHour || local.minute !== wantMinute) {
+      return false;
+    }
+
+    return !this.alreadyRanThisLocalMinute(lastRun, now, timezone);
+  }
+
+  private alreadyRanThisLocalMinute(
+    lastRun: Date | null,
+    now: Date,
+    timezone: string,
+  ): boolean {
+    if (!lastRun) return false;
+    const a = this.zonedParts(lastRun, timezone);
+    const b = this.zonedParts(now, timezone);
+    return (
+      a.year === b.year &&
+      a.month === b.month &&
+      a.day === b.day &&
+      a.hour === b.hour &&
+      a.minute === b.minute
+    );
+  }
+
+  private zonedParts(date: Date, timeZone: string) {
+    const fmt = new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    const parts = Object.fromEntries(
+      fmt.formatToParts(date).map((p) => [p.type, p.value]),
+    );
+    return {
+      year: Number(parts['year']),
+      month: Number(parts['month']),
+      day: Number(parts['day']),
+      hour: Number(parts['hour']),
+      minute: Number(parts['minute']),
+    };
   }
 }

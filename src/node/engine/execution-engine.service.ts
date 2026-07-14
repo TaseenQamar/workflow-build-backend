@@ -156,7 +156,9 @@ export class ExecutionEngineService {
     const trigger = definition.nodes.find(
       (n) =>
         !isConfigNodeType(n.type) &&
-        (['webhook', 'chat_trigger', 'schedule'].includes(n.type) ||
+        (['webhook', 'chat_trigger', 'schedule', 'manual_trigger', 'rss'].includes(
+          n.type,
+        ) ||
           !flowTargets.has(n.id)),
     );
     return trigger ?? definition.nodes.find((n) => !isConfigNodeType(n.type)) ?? null;

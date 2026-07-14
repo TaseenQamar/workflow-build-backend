@@ -23,6 +23,7 @@
     "prisma:studio": "prisma studio",
     "db:seed": "npx ts-node prisma/seed.ts",
     "db:setup": "bash scripts/setup-local-db.sh",
+    "wake": "bash scripts/wake.sh",
     "docker:up": "docker compose up -d",
     "docker:down": "docker compose down",
     "n8n:import": "node scripts/import-n8n-workflows.mjs",

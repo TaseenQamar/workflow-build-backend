@@ -71,6 +71,11 @@ export class WorkflowService {
     });
 
     await this.syncTriggers(workflow.id, dto.definition);
+    await this.syncSchedules(
+      workflow.id,
+      dto.definition,
+      dto.active ?? false,
+    );
     if (dto.active) await this.syncToN8n(workflow.id);
 
     return this.findOne(workflow.id);
@@ -95,6 +100,9 @@ export class WorkflowService {
 
     if (dto.definition) {
       await this.syncTriggers(id, dto.definition);
+      const active =
+        dto.active !== undefined ? dto.active : existing.active;
+      await this.syncSchedules(id, dto.definition, active);
     }
 
     const shouldSync =
@@ -180,6 +188,53 @@ export class WorkflowService {
     }
   }
 
+  /**
+   * When workflow has a Schedule node, register/update DB schedule
+   * so Backend cron runner posts at the chosen local time (e.g. 9:00 Asia/Karachi).
+   */
+  private async syncSchedules(
+    workflowId: string,
+    definition: WorkflowDefinitionDto,
+    active: boolean,
+  ) {
+    const scheduleNode = definition.nodes.find((n) => n.type === 'schedule');
+    if (!scheduleNode) {
+      await this.prisma.schedule.updateMany({
+        where: { workflowId },
+        data: { active: false },
+      });
+      return;
+    }
+
+    const hour = Number(scheduleNode.data['hour'] ?? 9);
+    const minute = Number(scheduleNode.data['minute'] ?? 0);
+    const timezone = String(
+      scheduleNode.data['timezone'] ?? 'Asia/Karachi',
+    );
+    const cron =
+      String(scheduleNode.data['cron'] ?? '').trim() ||
+      `${minute} ${hour} * * *`;
+
+    const existing = await this.prisma.schedule.findFirst({
+      where: { workflowId },
+    });
+
+    if (existing) {
+      await this.prisma.schedule.update({
+        where: { id: existing.id },
+        data: { cron, timezone, active },
+      });
+    } else {
+      await this.prisma.schedule.create({
+        data: { workflowId, cron, timezone, active },
+      });
+    }
+
+    this.logger.log(
+      `Schedule synced for ${workflowId}: ${cron} (${timezone}) active=${active}`,
+    );
+  }
+
   validateDefinition(definition: WorkflowDefinitionDto): void {
     if (!definition.nodes?.length) {
       throw new BadRequestException('Workflow must have at least one node');
@@ -195,7 +250,14 @@ export class WorkflowService {
     }
 
     const hasTrigger = definition.nodes.some((n) =>
-      ['webhook', 'chat_trigger', 'schedule', 'manual'].includes(n.type),
+      [
+        'webhook',
+        'chat_trigger',
+        'schedule',
+        'manual_trigger',
+        'manual',
+        'rss',
+      ].includes(n.type),
     );
     if (!hasTrigger) {
       throw new BadRequestException(

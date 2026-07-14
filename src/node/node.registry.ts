@@ -15,6 +15,32 @@ import { DelayHandler } from './handlers/delay.handler';
 import { N8nHandler } from './handlers/n8n.handler';
 import { SpreadsheetHandler } from './handlers/spreadsheet.handler';
 import { CodeHandler } from './handlers/code.handler';
+import {
+  AggregateHandler,
+  CryptoHandler,
+  DateTimeHandler,
+  DiscordHandler,
+  FilterHandler,
+  GraphqlHandler,
+  HtmlExtractHandler,
+  ManualTriggerHandler,
+  MergeHandler,
+  NoopHandler,
+  PostgresHandler,
+  RespondWebhookHandler,
+  RssHandler,
+  SchedulePassHandler,
+  SetHandler,
+  SplitOutHandler,
+  StopAndErrorHandler,
+  SwitchHandler,
+  TelegramHandler,
+} from './handlers/extra-nodes.handlers';
+import {
+  FacebookHandler,
+  InstagramHandler,
+  LinkedInHandler,
+} from './handlers/social-nodes.handlers';
 
 @Injectable()
 export class NodeRegistry {
@@ -36,6 +62,28 @@ export class NodeRegistry {
     n8n: N8nHandler,
     code: CodeHandler,
     spreadsheet: SpreadsheetHandler,
+    manualTrigger: ManualTriggerHandler,
+    schedulePass: SchedulePassHandler,
+    set: SetHandler,
+    filter: FilterHandler,
+    merge: MergeHandler,
+    splitOut: SplitOutHandler,
+    aggregate: AggregateHandler,
+    noop: NoopHandler,
+    stopAndError: StopAndErrorHandler,
+    switchHandler: SwitchHandler,
+    respondWebhook: RespondWebhookHandler,
+    discord: DiscordHandler,
+    telegram: TelegramHandler,
+    graphql: GraphqlHandler,
+    dateTime: DateTimeHandler,
+    crypto: CryptoHandler,
+    html: HtmlExtractHandler,
+    rss: RssHandler,
+    postgres: PostgresHandler,
+    facebook: FacebookHandler,
+    instagram: InstagramHandler,
+    linkedin: LinkedInHandler,
   ) {
     for (const handler of [
       webhook,
@@ -53,6 +101,28 @@ export class NodeRegistry {
       n8n,
       code,
       spreadsheet,
+      manualTrigger,
+      schedulePass,
+      set,
+      filter,
+      merge,
+      splitOut,
+      aggregate,
+      noop,
+      stopAndError,
+      switchHandler,
+      respondWebhook,
+      discord,
+      telegram,
+      graphql,
+      dateTime,
+      crypto,
+      html,
+      rss,
+      postgres,
+      facebook,
+      instagram,
+      linkedin,
     ]) {
       this.handlers.set(handler.type, handler);
     }

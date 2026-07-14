@@ -16,8 +16,25 @@ export class PrismaService
     await this.tryConnect();
   }
 
+  /**
+   * Connect / re-connect after laptop sleep (TCP to Postgres often goes stale).
+   */
   async tryConnect(): Promise<boolean> {
     try {
+      if (this.connected) {
+        try {
+          await this.$queryRaw`SELECT 1`;
+          return true;
+        } catch {
+          this.connected = false;
+          try {
+            await this.$disconnect();
+          } catch {
+            /* ignore stale disconnect */
+          }
+        }
+      }
+
       await this.$connect();
       await this.$queryRaw`SELECT 1`;
       this.connected = true;
@@ -34,6 +51,11 @@ export class PrismaService
   }
 
   async onModuleDestroy(): Promise<void> {
-    if (this.connected) await this.$disconnect();
+    try {
+      await this.$disconnect();
+    } catch {
+      /* ignore */
+    }
+    this.connected = false;
   }
 }

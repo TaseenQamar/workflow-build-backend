@@ -18,7 +18,58 @@ import { DelayHandler } from './handlers/delay.handler';
 import { N8nHandler } from './handlers/n8n.handler';
 import { SpreadsheetHandler } from './handlers/spreadsheet.handler';
 import { CodeHandler } from './handlers/code.handler';
+import {
+  AggregateHandler,
+  CryptoHandler,
+  DateTimeHandler,
+  DiscordHandler,
+  FilterHandler,
+  GraphqlHandler,
+  HtmlExtractHandler,
+  ManualTriggerHandler,
+  MergeHandler,
+  NoopHandler,
+  PostgresHandler,
+  RespondWebhookHandler,
+  RssHandler,
+  SchedulePassHandler,
+  SetHandler,
+  SplitOutHandler,
+  StopAndErrorHandler,
+  SwitchHandler,
+  TelegramHandler,
+} from './handlers/extra-nodes.handlers';
+import {
+  FacebookHandler,
+  InstagramHandler,
+  LinkedInHandler,
+} from './handlers/social-nodes.handlers';
 import { NodeController } from './node.controller';
+
+const EXTRA_HANDLERS = [
+  ManualTriggerHandler,
+  SchedulePassHandler,
+  SetHandler,
+  FilterHandler,
+  MergeHandler,
+  SplitOutHandler,
+  AggregateHandler,
+  NoopHandler,
+  StopAndErrorHandler,
+  SwitchHandler,
+  RespondWebhookHandler,
+  DiscordHandler,
+  TelegramHandler,
+  GraphqlHandler,
+  DateTimeHandler,
+  CryptoHandler,
+  HtmlExtractHandler,
+  RssHandler,
+  PostgresHandler,
+  FacebookHandler,
+  InstagramHandler,
+  LinkedInHandler,
+];
 
 @Module({
   imports: [IntegrationModule, N8nModule],
@@ -41,6 +92,7 @@ import { NodeController } from './node.controller';
     N8nHandler,
     CodeHandler,
     SpreadsheetHandler,
+    ...EXTRA_HANDLERS,
   ],
   exports: [NodeRegistry, ExecutionEngineService],
 })
