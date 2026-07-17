@@ -102,9 +102,14 @@ export class ExecutionService {
   async executeDefinition(
     definition: WorkflowDefinitionDto,
     triggerData: Record<string, unknown>,
-    options?: { workflowId?: string; name?: string },
+    options?: {
+      workflowId?: string;
+      name?: string;
+      onNodeEvent?: import('../common/types/workflow.types').ExecutionContext['onNodeEvent'];
+    },
   ) {
     const start = Date.now();
+    const onNodeEvent = options?.onNodeEvent;
 
     // Without DB: still run in-memory (Chat works offline from Postgres)
     if (!this.prisma.isConnected) {
@@ -115,6 +120,7 @@ export class ExecutionService {
           options?.workflowId ?? 'inline',
           definition as WorkflowDefinition,
           triggerData,
+          onNodeEvent,
         );
         return {
           executionId,
@@ -186,6 +192,7 @@ export class ExecutionService {
       workflowId,
       definition as WorkflowDefinition,
       triggerData,
+      onNodeEvent,
     );
 
     return { ...result, workflowId, persisted: true };
@@ -276,6 +283,7 @@ export class ExecutionService {
     workflowId: string,
     definition: ReturnType<WorkflowService['getDefinition']>,
     triggerData: Record<string, unknown>,
+    onNodeEvent?: import('../common/types/workflow.types').ExecutionContext['onNodeEvent'],
   ) {
     const start = Date.now();
 
@@ -285,6 +293,7 @@ export class ExecutionService {
         workflowId,
         definition,
         triggerData,
+        onNodeEvent,
       );
 
       const durationMs = Date.now() - start;

@@ -9,6 +9,7 @@ import { TriggerModule } from './trigger/trigger.module';
 import { IntegrationModule } from './integration/integration.module';
 import { N8nModule } from './n8n/n8n.module';
 import { SchedulerModule } from './scheduler/scheduler.module';
+import { MemoryModule } from './memory/memory.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -21,6 +22,7 @@ import { HealthController } from './health.controller';
       },
     }),
     PrismaModule,
+    MemoryModule,
     WorkflowModule,
     ExecutionModule,
     NodeModule,

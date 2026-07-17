@@ -4,11 +4,21 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { LocalKeysStore } from './local-keys.store';
 import { AiPreferencesStore, AiProviderName } from './ai-preferences.store';
+import { LlmEndpointsStore } from './llm-endpoints.store';
+import {
+  getProviderPreset,
+  LLM_PROVIDER_PRESETS,
+  normalizeOpenAiBaseUrl,
+} from './llm-provider.catalog';
 
 export interface ProviderStatus {
   configured: boolean;
   source: 'env' | 'database' | 'local-file' | 'none';
   maskedKey?: string;
+  baseUrl?: string;
+  defaultModel?: string;
+  free?: boolean;
+  label?: string;
 }
 
 @Injectable()
@@ -18,6 +28,7 @@ export class IntegrationService {
     private readonly config: ConfigService,
     private readonly localKeys: LocalKeysStore,
     private readonly aiPreferences: AiPreferencesStore,
+    private readonly llmEndpoints: LlmEndpointsStore,
   ) {}
 
   findAll() {
@@ -110,20 +121,58 @@ export class IntegrationService {
       this.getProviderStatus('OPENAI'),
       this.getProviderStatus('GEMINI'),
     ]);
+
+    const groq = this.getCompatProviderStatus('groq');
+    const openrouter = this.getCompatProviderStatus('openrouter');
+    const ollama = this.getCompatProviderStatus('ollama');
+    const custom = this.getCompatProviderStatus('custom');
+
+    // Optional baseUrl override for OpenAI from llm-endpoints
+    const openaiEndpoint = this.llmEndpoints.get('openai');
+    if (openaiEndpoint.baseUrl) {
+      openai.baseUrl = normalizeOpenAiBaseUrl(openaiEndpoint.baseUrl);
+    } else {
+      openai.baseUrl = getProviderPreset('openai').defaultBaseUrl;
+    }
+    openai.defaultModel =
+      openaiEndpoint.defaultModel || getProviderPreset('openai').defaultModel;
+    openai.free = false;
+    openai.label = 'OpenAI';
+
+    gemini.defaultModel = getProviderPreset('gemini').defaultModel;
+    gemini.free = true;
+    gemini.label = 'Google Gemini';
+
+    const providers = {
+      openai,
+      gemini,
+      groq,
+      openrouter,
+      ollama,
+      custom,
+    };
+
     const defaultProvider = this.aiPreferences.getDefaultProvider();
-    const activeConfigured =
-      defaultProvider === 'gemini' ? gemini.configured : openai.configured;
+    const active = providers[defaultProvider];
+    const anyConfigured = Object.values(providers).some((p) => p.configured);
+    const label = getProviderPreset(defaultProvider).label;
 
     return {
       openai,
       gemini,
+      groq,
+      openrouter,
+      ollama,
+      custom,
+      providers,
+      presets: LLM_PROVIDER_PRESETS,
       defaultProvider,
-      demoMode: !openai.configured && !gemini.configured,
-      message: !openai.configured && !gemini.configured
-        ? 'No AI API key — demo mode. Add an OpenAI or Gemini key in Settings'
-        : activeConfigured
-          ? `Active: ${defaultProvider === 'gemini' ? 'Google Gemini' : 'OpenAI'} — chat will use this provider`
-          : `${defaultProvider === 'gemini' ? 'Gemini' : 'OpenAI'} is selected but its key is missing — add the key or switch provider`,
+      demoMode: !anyConfigured,
+      message: !anyConfigured
+        ? 'No AI provider configured — demo mode. Add a free key (Groq / OpenRouter / Gemini) or Custom API URL'
+        : active?.configured
+          ? `Active: ${label} — chat will use this provider`
+          : `${label} is selected but not configured — add key/URL or switch provider`,
     };
   }
 
@@ -134,6 +183,98 @@ export class IntegrationService {
   setDefaultAiProvider(provider: AiProviderName) {
     this.aiPreferences.setDefaultProvider(provider);
     return { defaultProvider: provider, saved: true };
+  }
+
+  /**
+   * Resolve OpenAI-compatible endpoint (Groq / OpenRouter / Ollama / Custom / OpenAI).
+   * OpenAI also falls back to env/DB keys via getApiKey('OPENAI').
+   */
+  async resolveOpenAiCompatible(
+    provider: Exclude<AiProviderName, 'gemini'>,
+  ): Promise<{
+    apiKey: string | null;
+    baseUrl: string;
+    defaultModel: string;
+    configured: boolean;
+  }> {
+    const preset = getProviderPreset(provider);
+    const stored = this.llmEndpoints.resolve(provider);
+
+    let apiKey = stored.apiKey;
+    if (provider === 'openai' && !apiKey) {
+      apiKey = await this.getApiKey('OPENAI');
+    }
+    // Ollama often needs no key; custom may use empty or "ollama"
+    if (provider === 'ollama' && !apiKey) {
+      apiKey = 'ollama';
+    }
+
+    const baseUrl = normalizeOpenAiBaseUrl(
+      stored.baseUrl || preset.defaultBaseUrl,
+    );
+    const defaultModel = stored.defaultModel || preset.defaultModel;
+
+    const configured =
+      provider === 'ollama' || provider === 'custom'
+        ? !!baseUrl && baseUrl.length > 8
+        : !!apiKey;
+
+    return { apiKey, baseUrl, defaultModel, configured };
+  }
+
+  async upsertLlmEndpoint(body: {
+    provider: AiProviderName;
+    apiKey?: string;
+    baseUrl?: string;
+    defaultModel?: string;
+  }) {
+    const provider = body.provider;
+
+    const saved = this.llmEndpoints.upsert(provider, {
+      apiKey: body.apiKey,
+      baseUrl: body.baseUrl,
+      defaultModel: body.defaultModel,
+    });
+
+    // Keep legacy OPENAI / GEMINI keys in sync for Settings compatibility
+    if (provider === 'openai' && body.apiKey?.trim()) {
+      await this.upsertApiKey('OPENAI', body.apiKey.trim());
+    }
+    if (provider === 'gemini' && body.apiKey?.trim()) {
+      await this.upsertApiKey('GEMINI', body.apiKey.trim());
+    }
+
+    return {
+      provider,
+      saved: true,
+      storage: 'local-file',
+      baseUrl: saved.baseUrl ?? getProviderPreset(provider).defaultBaseUrl,
+      defaultModel:
+        saved.defaultModel ?? getProviderPreset(provider).defaultModel,
+      maskedKey: saved.apiKey ? this.maskKey(saved.apiKey) : undefined,
+    };
+  }
+
+  private getCompatProviderStatus(
+    provider: Exclude<AiProviderName, 'openai' | 'gemini'>,
+  ): ProviderStatus {
+    const preset = getProviderPreset(provider);
+    const resolved = this.llmEndpoints.resolve(provider);
+    const hasKey = !!resolved.apiKey;
+    const configured =
+      provider === 'ollama' || provider === 'custom'
+        ? !!resolved.baseUrl
+        : hasKey;
+
+    return {
+      configured,
+      source: hasKey || resolved.baseUrl ? 'local-file' : 'none',
+      maskedKey: hasKey ? this.maskKey(resolved.apiKey!) : undefined,
+      baseUrl: resolved.baseUrl || preset.defaultBaseUrl,
+      defaultModel: resolved.defaultModel || preset.defaultModel,
+      free: preset.free,
+      label: preset.label,
+    };
   }
 
   async getProviderStatus(type: IntegrationType): Promise<ProviderStatus> {

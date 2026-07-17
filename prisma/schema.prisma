@@ -152,3 +152,27 @@ model Schedule {
   @@index([workflowId])
   @@index([active])
 }
+
+/// n8n-style Window Buffer Memory — one row per chat session
+model ChatMemorySession {
+  id         String   @id @default(uuid())
+  sessionKey String   @unique
+  messages   Json     @default("[]")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([updatedAt])
+}
+
+/// Persistent spreadsheet / Excel-like rows (Message,Link,ImageUrl, etc.)
+model SpreadsheetStore {
+  id        String   @id @default(uuid())
+  /// Logical sheet name, e.g. "Posts"
+  name      String   @unique
+  /// First row = headers, rest = data rows
+  rows      Json     @default("[]")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([updatedAt])
+}

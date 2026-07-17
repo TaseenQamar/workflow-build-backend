@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { interpolateTemplate } from '../../common/utils/interpolate';
+import { SheetPostMarkService } from '../../integration/sheet-post-mark.service';
 import {
   ExecutionContext,
   NodeHandler,
@@ -73,9 +74,15 @@ export class SchedulePassHandler implements NodeHandler {
     const hour = Number(node.data['hour'] ?? 9);
     const minute = Number(node.data['minute'] ?? 0);
     const timezone = String(node.data['timezone'] ?? 'Asia/Karachi');
+    const interval = String(node.data['interval'] ?? 'daily');
     const cron =
       String(node.data['cron'] ?? '').trim() ||
       `${minute} ${hour} * * *`;
+    const scheduledPrompt = String(
+      node.data['message'] ??
+        node.data['prompt'] ??
+        'Scheduled run: execute the next nodes / tools for this timed workflow.',
+    ).trim();
 
     return {
       output: {
@@ -84,8 +91,11 @@ export class SchedulePassHandler implements NodeHandler {
         hour,
         minute,
         timezone,
+        interval,
         triggeredAt: new Date().toISOString(),
         triggerType: 'schedule',
+        // So AI Agent / Slack downstream have a user-facing message
+        message: String(context.data['message'] ?? scheduledPrompt),
       },
     };
   }
@@ -311,6 +321,8 @@ export class RespondWebhookHandler implements NodeHandler {
 export class DiscordHandler implements NodeHandler {
   readonly type = 'discord' as const;
 
+  constructor(private readonly sheetMark: SheetPostMarkService) {}
+
   async execute(
     node: WorkflowNode,
     context: ExecutionContext,
@@ -319,38 +331,68 @@ export class DiscordHandler implements NodeHandler {
       String(node.data['webhookUrl'] ?? ''),
       context.data,
     ).trim();
-    const content = interpolateTemplate(
-      String(node.data['content'] ?? ''),
-      context.data,
-    );
+    const content =
+      interpolateTemplate(
+        String(node.data['content'] ?? '{{message}}'),
+        context.data,
+      ).trim() || this.sheetMark.resolveCaption(context);
+
+    const image = await this.sheetMark.resolvePublicImageUrl(context);
 
     if (!webhookUrl) {
-      return {
-        output: {
+      return this.sheetMark.finish(
+        context,
+        {
           ...context.data,
           discord: { sent: false, reason: 'webhookUrl empty' },
         },
-      };
+        false,
+      );
     }
 
-    const res = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content }),
-    });
+    const payload: Record<string, unknown> = { content: content || undefined };
+    if (image.url) {
+      payload.embeds = [{ image: { url: image.url } }];
+    }
 
-    return {
-      output: {
-        ...context.data,
-        discord: { sent: res.ok, status: res.status, content },
-      },
-    };
+    try {
+      const res = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const ok = res.ok;
+      return this.sheetMark.finish(
+        context,
+        {
+          ...context.data,
+          discord: {
+            sent: ok,
+            status: res.status,
+            content,
+            imageUrl: image.url || undefined,
+          },
+        },
+        ok,
+        ok ? undefined : `Discord webhook HTTP ${res.status}`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return this.sheetMark.finish(
+        context,
+        { ...context.data, discord: { sent: false, error: msg } },
+        false,
+        msg,
+      );
+    }
   }
 }
 
 @Injectable()
 export class TelegramHandler implements NodeHandler {
   readonly type = 'telegram' as const;
+
+  constructor(private readonly sheetMark: SheetPostMarkService) {}
 
   async execute(
     node: WorkflowNode,
@@ -364,34 +406,81 @@ export class TelegramHandler implements NodeHandler {
       String(node.data['chatId'] ?? ''),
       context.data,
     ).trim();
-    const text = interpolateTemplate(
-      String(node.data['text'] ?? ''),
-      context.data,
-    );
+    const text =
+      interpolateTemplate(
+        String(node.data['text'] ?? '{{message}}'),
+        context.data,
+      ).trim() || this.sheetMark.resolveCaption(context);
+
+    const image = await this.sheetMark.resolvePublicImageUrl(context);
 
     if (!botToken || !chatId) {
-      return {
-        output: {
+      return this.sheetMark.finish(
+        context,
+        {
           ...context.data,
           telegram: { sent: false, reason: 'botToken/chatId required' },
         },
-      };
+        false,
+      );
     }
 
-    const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text }),
-    });
-    const body = await res.json().catch(() => ({}));
+    try {
+      if (image.url) {
+        const url = `https://api.telegram.org/bot${botToken}/sendPhoto`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            photo: image.url,
+            caption: text.slice(0, 1024),
+          }),
+        });
+        const body = await res.json().catch(() => ({}));
+        const ok = res.ok && (body as { ok?: boolean }).ok !== false;
+        return this.sheetMark.finish(
+          context,
+          {
+            ...context.data,
+            telegram: {
+              sent: ok,
+              status: res.status,
+              response: body,
+              imageUrl: image.url,
+            },
+          },
+          ok,
+          ok ? undefined : `Telegram sendPhoto failed`,
+        );
+      }
 
-    return {
-      output: {
-        ...context.data,
-        telegram: { sent: res.ok, status: res.status, response: body },
-      },
-    };
+      const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text }),
+      });
+      const body = await res.json().catch(() => ({}));
+      const ok = res.ok && (body as { ok?: boolean }).ok !== false;
+      return this.sheetMark.finish(
+        context,
+        {
+          ...context.data,
+          telegram: { sent: ok, status: res.status, response: body },
+        },
+        ok,
+        ok ? undefined : `Telegram sendMessage failed`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return this.sheetMark.finish(
+        context,
+        { ...context.data, telegram: { sent: false, error: msg } },
+        false,
+        msg,
+      );
+    }
   }
 }
 

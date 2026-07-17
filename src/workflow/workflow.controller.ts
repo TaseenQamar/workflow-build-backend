@@ -6,8 +6,10 @@ import {
   Param,
   Post,
   Put,
+  Res,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { WorkflowService } from './workflow.service';
 import {
   CreateWorkflowDto,
@@ -48,6 +50,40 @@ export class WorkflowController {
         name: dto.name,
       },
     );
+  }
+
+  @Post('execute-stream')
+  @ApiOperation({
+    summary:
+      'SSE stream: node_start / node_success / node_error then done (for canvas loaders)',
+  })
+  async executeStream(@Body() dto: ExecuteWorkflowDto, @Res() res: Response) {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const send = (payload: Record<string, unknown>) => {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      const result = await this.executionService.executeDefinition(
+        dto.definition,
+        dto.triggerData ?? {},
+        {
+          workflowId: dto.workflowId,
+          name: dto.name,
+          onNodeEvent: (event) => send({ ...event }),
+        },
+      );
+      send({ type: 'done', ...result });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      send({ type: 'error', error: message });
+    }
+
+    res.end();
   }
 
   @Get(':id')

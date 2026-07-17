@@ -25,4 +25,12 @@ export class SchedulerController {
       body.timezone ?? 'Asia/Karachi',
     );
   }
+
+  @Post(':workflowId/run-now')
+  @ApiOperation({
+    summary: 'Fire scheduled workflow immediately (no chat prompt)',
+  })
+  runNow(@Param('workflowId') workflowId: string) {
+    return this.scheduler.runNow(workflowId);
+  }
 }

@@ -24,6 +24,7 @@ export class ExecutionEngineService {
     workflowId: string,
     definition: WorkflowDefinition,
     triggerData: Record<string, unknown>,
+    onNodeEvent?: ExecutionContext['onNodeEvent'],
   ): Promise<Record<string, unknown>> {
     const startNode = this.findStartNode(definition);
     if (!startNode) {
@@ -36,6 +37,7 @@ export class ExecutionEngineService {
       data: triggerData,
       variables: {},
       definition,
+      onNodeEvent,
     };
 
     let currentNode: WorkflowNode | null = startNode;
@@ -64,6 +66,13 @@ export class ExecutionEngineService {
           `Executing node ${currentNode.label} (${currentNode.type})`,
         );
 
+        context.onNodeEvent?.({
+          type: 'node_start',
+          nodeId: currentNode.id,
+          nodeType: currentNode.type,
+          nodeLabel: currentNode.label,
+        });
+
         const result = await handler.execute(currentNode, context);
         const durationMs = Date.now() - nodeStart;
 
@@ -72,6 +81,13 @@ export class ExecutionEngineService {
             status: NodeExecutionStatus.FAILED,
             error: result.error,
             durationMs,
+          });
+          context.onNodeEvent?.({
+            type: 'node_error',
+            nodeId: currentNode.id,
+            nodeType: currentNode.type,
+            nodeLabel: currentNode.label,
+            error: result.error,
           });
           throw new Error(result.error);
         }
@@ -83,6 +99,13 @@ export class ExecutionEngineService {
           status: NodeExecutionStatus.SUCCESS,
           output: result.output as object,
           durationMs,
+        });
+
+        context.onNodeEvent?.({
+          type: 'node_success',
+          nodeId: currentNode.id,
+          nodeType: currentNode.type,
+          nodeLabel: currentNode.label,
         });
 
         currentNode = this.findNextNode(
@@ -97,6 +120,15 @@ export class ExecutionEngineService {
           error: message,
           durationMs: Date.now() - nodeStart,
         });
+        if (currentNode) {
+          context.onNodeEvent?.({
+            type: 'node_error',
+            nodeId: currentNode.id,
+            nodeType: currentNode.type,
+            nodeLabel: currentNode.label,
+            error: message,
+          });
+        }
         throw err;
       }
     }

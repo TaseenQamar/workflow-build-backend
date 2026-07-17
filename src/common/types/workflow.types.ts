@@ -19,6 +19,7 @@ export type NodeType =
   | 'n8n'
   | 'schedule'
   | 'spreadsheet'
+  | 'google_sheets'
   | 'facebook'
   | 'instagram'
   | 'linkedin'
@@ -72,12 +73,23 @@ export interface WorkflowDefinition {
   settings?: Record<string, unknown>;
 }
 
+export type NodeRunEvent = {
+  type: 'node_start' | 'node_success' | 'node_error' | 'done' | 'error';
+  nodeId?: string;
+  nodeType?: string;
+  nodeLabel?: string;
+  error?: string;
+  result?: Record<string, unknown>;
+};
+
 export interface ExecutionContext {
   executionId: string;
   workflowId: string;
   data: Record<string, unknown>;
   variables: Record<string, unknown>;
   definition?: WorkflowDefinition;
+  /** Live UI: node loader / success / error */
+  onNodeEvent?: (event: NodeRunEvent) => void;
 }
 
 export interface NodeResult {

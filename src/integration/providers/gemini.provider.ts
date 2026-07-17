@@ -8,13 +8,18 @@ const GEMINI_FALLBACK_MODELS = [
   'gemini-1.5-flash-8b',
 ];
 
+export interface GeminiChatMessage {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+}
+
 @Injectable()
 export class GeminiProvider {
   constructor(private readonly integrations: IntegrationService) {}
 
   async complete(
     prompt: string,
-    options?: { model?: string },
+    options?: { model?: string; system?: string; messages?: GeminiChatMessage[] },
   ): Promise<string> {
     const apiKey = await this.integrations.getApiKey('GEMINI');
 
@@ -30,10 +35,9 @@ export class GeminiProvider {
     let lastError = '';
     for (const model of models) {
       try {
-        return await this.callModel(apiKey, model, prompt);
+        return await this.callModel(apiKey, model, prompt, options);
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
-        // Try next model on rate/quota/not-found; stop on auth errors
         if (/API_KEY_INVALID|PERMISSION_DENIED|401|403/.test(lastError)) {
           break;
         }
@@ -53,15 +57,52 @@ export class GeminiProvider {
     apiKey: string,
     model: string,
     prompt: string,
+    options?: { system?: string; messages?: GeminiChatMessage[] },
   ): Promise<string> {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+    const systemParts: string[] = [];
+    if (options?.system?.trim()) systemParts.push(options.system.trim());
+
+    const contents: { role: string; parts: { text: string }[] }[] = [];
+
+    if (options?.messages?.length) {
+      for (const m of options.messages) {
+        if (m.role === 'system') {
+          systemParts.push(m.content);
+          continue;
+        }
+        contents.push({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.content }],
+        });
+      }
+    } else {
+      contents.push({ role: 'user', parts: [{ text: prompt }] });
+    }
+
+    // Gemini requires alternating user/model; merge consecutive same roles
+    const merged: typeof contents = [];
+    for (const c of contents) {
+      const last = merged[merged.length - 1];
+      if (last && last.role === c.role) {
+        last.parts[0].text += `\n${c.parts[0].text}`;
+      } else {
+        merged.push({ role: c.role, parts: [{ text: c.parts[0].text }] });
+      }
+    }
+
+    const body: Record<string, unknown> = { contents: merged };
+    if (systemParts.length) {
+      body['system_instruction'] = {
+        parts: [{ text: systemParts.join('\n') }],
+      };
+    }
 
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-      }),
+      body: JSON.stringify(body),
     });
 
     if (!res.ok) {

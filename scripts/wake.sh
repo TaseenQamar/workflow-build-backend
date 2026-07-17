@@ -69,7 +69,7 @@ sleep 1
 
 LOG=/tmp/workflow-tunnel.log
 : > "$LOG"
-"$CLOUDFLARED" tunnel --url http://localhost:3000 --no-autoupdate >"$LOG" 2>&1 &
+"$CLOUDFLARED" tunnel --url http://127.0.0.1:3000 --protocol http2 --no-autoupdate >"$LOG" 2>&1 &
 TUNNEL_PID=$!
 
 URL=""
@@ -86,15 +86,63 @@ if [ -z "$URL" ]; then
   exit 1
 fi
 
+echo "==> Waiting until tunnel is publicly reachable…"
+READY=0
+HOST="${URL#https://}"
+for i in $(seq 1 45); do
+  # Prefer public DNS — many home routers return NXDOMAIN for *.trycloudflare.com
+  IP="$(dig +short @"${DNS_RESOLVER:-1.1.1.1}" "$HOST" A 2>/dev/null | head -1 || true)"
+  if [ -n "$IP" ]; then
+    CODE="$(curl -sS -m 8 --resolve "$HOST:443:$IP" -o /tmp/wake-tunnel-health.json -w '%{http_code}' "$URL/health" 2>/dev/null || echo 000)"
+  else
+    CODE="$(curl -sS -m 8 -o /tmp/wake-tunnel-health.json -w '%{http_code}' "$URL/health" 2>/dev/null || echo 000)"
+  fi
+  if [ "$CODE" = "200" ]; then
+    READY=1
+    break
+  fi
+  sleep 2
+done
+
+if [ "$READY" != "1" ]; then
+  echo "WARNING: Tunnel URL printed but /health is not reachable yet (DNS may still be propagating)."
+  echo "Wait 30–60s, then open: $URL/health"
+  echo "If that fails, re-run: npm run wake"
+else
+  echo "Tunnel health OK: $(cat /tmp/wake-tunnel-health.json 2>/dev/null || true)"
+fi
+
+# Detect broken local DNS (common cause of Vercel “Backend offline”)
+SYS_CODE="$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "$URL/health" 2>/dev/null || echo 000)"
+if [ "$READY" = "1" ] && [ "$SYS_CODE" != "200" ]; then
+  echo ""
+  echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+  echo " LOCAL DNS PROBLEM: this Mac cannot resolve $HOST"
+  echo " Tunnel works via public DNS (1.1.1.1), but your Wi‑Fi router DNS fails."
+  echo " Browsers (and Vercel) will show Backend Offline until you fix DNS."
+  echo ""
+  echo " Fix (macOS): System Settings → Network → Wi‑Fi → Details → DNS"
+  echo "   Add: 1.1.1.1 and 8.8.8.8  (remove only-router DNS if needed)"
+  echo " Then:  sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder"
+  echo " Test:  curl -sS $URL/health"
+  echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+fi
+
 echo ""
 echo "=============================================="
 echo " Backend local:  http://127.0.0.1:3000"
 echo " Tunnel URL:     $URL"
 echo "=============================================="
 echo ""
-echo "Open production with the NEW api URL (tunnel changes every restart):"
+echo "BEST: open this exact link once (saves API URL automatically):"
 echo "  https://visual-automation-eight.vercel.app/?api=$URL"
 echo ""
-echo "Or paste in Settings → Backend API URL:"
+echo "Or Settings → Backend API URL → paste ONLY:"
 echo "  $URL"
+echo "Then click Save & Connect (not just paste)."
+echo ""
+echo "Do NOT paste old URLs. Each wake creates a NEW tunnel."
+echo ""
+echo "Quick check in browser first:  $URL/health"
+echo "  Must show: {\"status\":\"ok\",...}"
 echo ""

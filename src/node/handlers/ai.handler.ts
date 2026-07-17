@@ -3,6 +3,7 @@ import { OpenAiProvider } from '../../integration/providers/openai.provider';
 import { GeminiProvider } from '../../integration/providers/gemini.provider';
 import { IntegrationService } from '../../integration/integration.service';
 import { interpolateTemplate } from '../../common/utils/interpolate';
+import { getProviderPreset } from '../../integration/llm-provider.catalog';
 import {
   ExecutionContext,
   NodeHandler,
@@ -24,9 +25,10 @@ export class AiHandler implements NodeHandler {
     node: WorkflowNode,
     context: ExecutionContext,
   ): Promise<NodeResult> {
-    const defaultProvider = this.integrations.getDefaultAiProvider();
-    // Settings default provider only — no cross-provider failover
-    const provider = defaultProvider;
+    const provider = this.integrations.getDefaultAiProvider();
+    const preset = getProviderPreset(provider);
+    const model =
+      String(node.data['model'] ?? '').trim() || preset.defaultModel;
     const promptTemplate = String(
       node.data['prompt'] ?? 'Process this data: {{body}}',
     );
@@ -36,13 +38,17 @@ export class AiHandler implements NodeHandler {
     let response: string;
     try {
       if (provider === 'gemini') {
-        response = await this.gemini.complete(prompt);
+        response = await this.gemini.complete(prompt, { model });
       } else {
-        response = await this.openai.complete(prompt, { system });
+        response = await this.openai.complete(prompt, {
+          system,
+          model,
+          provider,
+        });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const prefix = provider === 'gemini' ? 'Gemini' : 'OpenAI';
+      const prefix = preset.label;
       throw new Error(msg.startsWith(prefix) ? msg : `${prefix}: ${msg}`);
     }
 
@@ -52,7 +58,7 @@ export class AiHandler implements NodeHandler {
       output: {
         ...context.data,
         [outputKey]: response,
-        ai: { provider, prompt, response },
+        ai: { provider, model, prompt, response },
       },
     };
   }

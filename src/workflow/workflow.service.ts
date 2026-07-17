@@ -58,25 +58,25 @@ export class WorkflowService {
   async create(dto: CreateWorkflowDto) {
     this.validateDefinition(dto.definition);
 
+    const hasSchedule = dto.definition.nodes.some((n) => n.type === 'schedule');
+    // Schedule workflows must be Active so cron can fire without chat
+    const active = hasSchedule ? true : (dto.active ?? false);
+
     const workflow = await this.prisma.workflow.create({
       data: {
         name: dto.name,
         description: dto.description,
         definition: dto.definition as unknown as Prisma.InputJsonValue,
         createdBy: dto.createdBy ?? 'system',
-        active: dto.active ?? false,
+        active,
         executionMode: dto.executionMode ?? ExecutionMode.HYBRID,
-        status: dto.active ? WorkflowStatus.ACTIVE : WorkflowStatus.DRAFT,
+        status: active ? WorkflowStatus.ACTIVE : WorkflowStatus.DRAFT,
       },
     });
 
     await this.syncTriggers(workflow.id, dto.definition);
-    await this.syncSchedules(
-      workflow.id,
-      dto.definition,
-      dto.active ?? false,
-    );
-    if (dto.active) await this.syncToN8n(workflow.id);
+    await this.syncSchedules(workflow.id, dto.definition, active);
+    if (active) await this.syncToN8n(workflow.id);
 
     return this.findOne(workflow.id);
   }
@@ -85,6 +85,14 @@ export class WorkflowService {
     const existing = await this.findOne(id);
     if (dto.definition) this.validateDefinition(dto.definition);
 
+    const definition = dto.definition ?? this.getDefinition(existing);
+    const hasSchedule = definition.nodes.some((n) => n.type === 'schedule');
+    const active = hasSchedule
+      ? true
+      : dto.active !== undefined
+        ? dto.active
+        : existing.active;
+
     await this.prisma.workflow.update({
       where: { id },
       data: {
@@ -92,23 +100,20 @@ export class WorkflowService {
         description: dto.description,
         definition: dto.definition as unknown as Prisma.InputJsonValue,
         version: dto.definition ? { increment: 1 } : undefined,
-        status: dto.active ? WorkflowStatus.ACTIVE : dto.status,
-        active: dto.active,
+        status: active ? WorkflowStatus.ACTIVE : dto.status,
+        active,
         executionMode: dto.executionMode,
       },
     });
 
     if (dto.definition) {
       await this.syncTriggers(id, dto.definition);
-      const active =
-        dto.active !== undefined ? dto.active : existing.active;
       await this.syncSchedules(id, dto.definition, active);
+    } else if (hasSchedule) {
+      await this.syncSchedules(id, definition, active);
     }
 
-    const shouldSync =
-      dto.active === true ||
-      (dto.active === undefined && existing.active);
-    if (shouldSync) await this.syncToN8n(id);
+    if (active) await this.syncToN8n(id);
 
     return this.findOne(id);
   }
@@ -211,9 +216,12 @@ export class WorkflowService {
     const timezone = String(
       scheduleNode.data['timezone'] ?? 'Asia/Karachi',
     );
-    const cron =
-      String(scheduleNode.data['cron'] ?? '').trim() ||
-      `${minute} ${hour} * * *`;
+    const interval = String(scheduleNode.data['interval'] ?? '').trim();
+    let cron = String(scheduleNode.data['cron'] ?? '').trim();
+    // Prefer interval so "every minute" never stays stuck on old daily cron
+    if (interval === 'every_minute') cron = '* * * * *';
+    else if (interval === 'hourly') cron = '0 * * * *';
+    else if (!cron) cron = `${minute} ${hour} * * *`;
 
     const existing = await this.prisma.schedule.findFirst({
       where: { workflowId },

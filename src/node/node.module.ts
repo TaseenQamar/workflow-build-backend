@@ -17,6 +17,7 @@ import { ConditionHandler } from './handlers/condition.handler';
 import { DelayHandler } from './handlers/delay.handler';
 import { N8nHandler } from './handlers/n8n.handler';
 import { SpreadsheetHandler } from './handlers/spreadsheet.handler';
+import { GoogleSheetsHandler } from './handlers/google-sheets.handler';
 import { CodeHandler } from './handlers/code.handler';
 import {
   AggregateHandler,
@@ -92,6 +93,7 @@ const EXTRA_HANDLERS = [
     N8nHandler,
     CodeHandler,
     SpreadsheetHandler,
+    GoogleSheetsHandler,
     ...EXTRA_HANDLERS,
   ],
   exports: [NodeRegistry, ExecutionEngineService],

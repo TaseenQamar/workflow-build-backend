@@ -3,10 +3,17 @@ import { IntegrationController } from './integration.controller';
 import { IntegrationService } from './integration.service';
 import { LocalKeysStore } from './local-keys.store';
 import { AiPreferencesStore } from './ai-preferences.store';
+import { LlmEndpointsStore } from './llm-endpoints.store';
+import { GoogleSheetsCredentialsStore } from './google-sheets-credentials.store';
+import { EmailCredentialsStore } from './email-credentials.store';
+import { SlackCredentialsStore } from './slack-credentials.store';
+import { SheetPostCursorStore } from './sheet-post-cursor.store';
+import { SheetPostMarkService } from './sheet-post-mark.service';
 import { OpenAiProvider } from './providers/openai.provider';
 import { GeminiProvider } from './providers/gemini.provider';
 import { SlackProvider } from './providers/slack.provider';
 import { EmailProvider } from './providers/email.provider';
+import { GoogleSheetsService } from './providers/google-sheets.service';
 
 @Module({
   controllers: [IntegrationController],
@@ -14,10 +21,17 @@ import { EmailProvider } from './providers/email.provider';
     IntegrationService,
     LocalKeysStore,
     AiPreferencesStore,
+    LlmEndpointsStore,
+    GoogleSheetsCredentialsStore,
+    EmailCredentialsStore,
+    SlackCredentialsStore,
+    SheetPostCursorStore,
+    SheetPostMarkService,
     OpenAiProvider,
     GeminiProvider,
     SlackProvider,
     EmailProvider,
+    GoogleSheetsService,
   ],
   exports: [
     IntegrationService,
@@ -25,6 +39,12 @@ import { EmailProvider } from './providers/email.provider';
     GeminiProvider,
     SlackProvider,
     EmailProvider,
+    GoogleSheetsService,
+    GoogleSheetsCredentialsStore,
+    EmailCredentialsStore,
+    SlackCredentialsStore,
+    SheetPostCursorStore,
+    SheetPostMarkService,
   ],
 })
 export class IntegrationModule {}
