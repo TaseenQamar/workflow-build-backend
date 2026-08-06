@@ -44,7 +44,10 @@ import {
   FacebookHandler,
   InstagramHandler,
   LinkedInHandler,
+  WhatsAppHandler,
+  TwitterHandler,
 } from './handlers/social-nodes.handlers';
+import { TikTokHandler } from './handlers/tiktok.handler';
 import { NodeController } from './node.controller';
 
 const EXTRA_HANDLERS = [
@@ -70,6 +73,9 @@ const EXTRA_HANDLERS = [
   FacebookHandler,
   InstagramHandler,
   LinkedInHandler,
+  WhatsAppHandler,
+  TwitterHandler,
+  TikTokHandler,
 ];
 
 @Module({

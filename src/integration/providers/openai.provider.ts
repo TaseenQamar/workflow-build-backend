@@ -352,6 +352,99 @@ export class OpenAiProvider {
     };
   }
 
+  /**
+   * Text-to-video for TikTok / Reels-style posts.
+   * Tries Pollinations video (optional POLLINATIONS_API_KEY), else returns empty
+   * so callers can fall back to image→ffmpeg MP4.
+   */
+  async generateVideo(
+    prompt: string,
+    options?: {
+      duration?: number;
+      aspectRatio?: '9:16' | '16:9';
+      imageUrl?: string;
+    },
+  ): Promise<{
+    buffer: Buffer;
+    mimeType: string;
+    provider?: string;
+    error?: string;
+    url?: string;
+  }> {
+    const text = prompt.trim();
+    if (!text) {
+      return {
+        buffer: Buffer.alloc(0),
+        mimeType: 'video/mp4',
+        error: 'Video prompt is empty',
+      };
+    }
+
+    const duration = options?.duration ?? 5;
+    const aspect = options?.aspectRatio ?? '9:16';
+    const encoded = encodeURIComponent(text.slice(0, 400));
+    const params = new URLSearchParams({
+      model: process.env['POLLINATIONS_VIDEO_MODEL'] || 'seedance',
+      duration: String(duration),
+      aspectRatio: aspect,
+      nologo: 'true',
+    });
+    if (options?.imageUrl) params.set('image', options.imageUrl);
+
+    const url = `https://gen.pollinations.ai/video/${encoded}?${params.toString()}`;
+    const headers: Record<string, string> = { Accept: 'video/mp4,video/*,*/*' };
+    const apiKey =
+      process.env['POLLINATIONS_API_KEY'] ||
+      process.env['ENTER_POLLINATIONS_API_KEY'] ||
+      '';
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 180_000);
+    try {
+      const res = await fetch(url, { method: 'GET', signal: controller.signal, headers });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        return {
+          buffer: Buffer.alloc(0),
+          mimeType: 'video/mp4',
+          error: `Pollinations video HTTP ${res.status} ${body.slice(0, 160)}`,
+        };
+      }
+      const ctype = res.headers.get('content-type') || '';
+      if (ctype.includes('application/json') || ctype.includes('text/')) {
+        const body = await res.text();
+        return {
+          buffer: Buffer.alloc(0),
+          mimeType: 'video/mp4',
+          error: `Pollinations video unexpected response: ${body.slice(0, 200)}`,
+        };
+      }
+      const ab = await res.arrayBuffer();
+      if (!ab.byteLength) {
+        return {
+          buffer: Buffer.alloc(0),
+          mimeType: 'video/mp4',
+          error: 'Pollinations video returned empty body',
+        };
+      }
+      return {
+        buffer: Buffer.from(ab),
+        mimeType: 'video/mp4',
+        provider: 'pollinations',
+        url,
+      };
+    } catch (err) {
+      return {
+        buffer: Buffer.alloc(0),
+        mimeType: 'video/mp4',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private mockResponse(prompt: string, provider: string): string {
     const lower = prompt.toLowerCase();
     if (lower.includes('refund') || lower.includes('order')) {
