@@ -561,16 +561,24 @@ export class AiAgentHandler implements NodeHandler {
       } else if (wantsPost) {
         context.data['_allowSocialPost'] = true;
         context.data['_skipDownstreamSocial'] = false;
+        // Chat brief wins for video topic/language/duration (Urdu, car racing, 10s, …)
         if (
-          /tiktok|reel|\bai\s+video\b|generate\w*\s+video|video\s+generat/i.test(
+          /tik\s*tok|tiktok|reel|\bvideo\b|motivat|racing|generate|banao|bana\b|urdu|hindi|arabic|english/i.test(
             userMessage,
-          ) &&
-          !String(context.data['videoPrompt'] ?? '').trim()
+          )
         ) {
-          context.data['videoPrompt'] =
-            'Vertical 9:16 cinematic short video, vibrant, high quality, social media reel, smooth motion';
+          const chatVideoBrief =
+            /car|racing|motivat|urdu|hindi|arabic|english|\d+\s*s|second|reel|generate|banao|voice|awaz/i.test(
+              userMessage,
+            );
+          if (
+            chatVideoBrief ||
+            !String(context.data['videoPrompt'] ?? '').trim()
+          ) {
+            context.data['videoPrompt'] = userMessage;
+          }
           if (!String(context.data['message'] ?? '').trim()) {
-            context.data['message'] = 'AI video';
+            context.data['message'] = 'AI TikTok video';
           }
         }
       } else {
@@ -820,6 +828,63 @@ export class AiAgentHandler implements NodeHandler {
       // Fallback: some models reject tools — ask for JSON tool call
       const label = getProviderPreset(compat).label;
       this.logger.warn(`Tools API failed (${label}): ${err}`);
+
+      // Rate limit / overload → try another configured provider automatically
+      if (/429|rate.?limit|too many requests|capacity|overloaded/i.test(msg)) {
+        const fallbacks: AiProviderName[] = [
+          'gemini',
+          'openrouter',
+          'openai',
+          'ollama',
+          'groq',
+          'custom',
+        ].filter((p) => p !== compat) as AiProviderName[];
+        for (const alt of fallbacks) {
+          try {
+            const ok =
+              alt === 'gemini'
+                ? await this.gemini.isConfigured()
+                : await this.openai.isConfigured(alt);
+            if (!ok) continue;
+            this.logger.warn(
+              `${compat} rate-limited — falling back to ${alt}`,
+            );
+            const altPreset = getProviderPreset(alt);
+            const altModel = altPreset.defaultModel;
+            if (alt === 'gemini') {
+              return await this.completeTurn(
+                'gemini',
+                altModel,
+                messages,
+                system,
+                tools,
+              );
+            }
+            const result = await this.openai.completeWithTools('', {
+              system,
+              model: altModel,
+              provider: alt,
+              messages,
+              tools: tools.length ? tools : undefined,
+              tool_choice: tools.length ? 'auto' : undefined,
+            });
+            return {
+              content: result.content,
+              tool_calls: result.tool_calls,
+              demoMode: result.demoMode || false,
+              usedProvider: alt,
+              usedModel: altModel,
+            };
+          } catch (altErr) {
+            this.logger.warn(
+              `Fallback ${alt} failed: ${
+                altErr instanceof Error ? altErr.message : String(altErr)
+              }`,
+            );
+          }
+        }
+      }
+
       try {
         const result = await this.openai.completeWithTools('', {
           system:
@@ -1421,8 +1486,9 @@ export class AiAgentHandler implements NodeHandler {
   }
 
   private wantsSocialPostIntent(message: string): boolean {
-    return /\b(linkedin|facebook|instagram|whatsapp|twitter|tweet|tiktok|telegram|discord|slack|post|bhejo|bhej|publish|share|caption|imageprompt|image|sheet\s+row|daily\s+post|run\s+(this\s+)?flow)\b/i.test(
-      String(message ?? ''),
+    const m = String(message ?? '');
+    return /tik\s*tok|tiktok|linkedin|facebook|instagram|whatsapp|twitter|tweet|telegram|discord|slack|excel|google\s*sheet|sheet|post|bhejo|bhej|publish|share|caption|imageprompt|\bvideo\b|reel|generate|banao|bana\b|kro\b|daily\s+post|run\s+(this\s+)?flow/i.test(
+      m,
     );
   }
 
