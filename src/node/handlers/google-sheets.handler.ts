@@ -44,6 +44,24 @@ export class GoogleSheetsHandler implements NodeHandler {
     const isScheduled =
       context.data['_scheduled'] === true ||
       context.data['triggerType'] === 'schedule';
+    // Cron: never parse chat intent — always next unposted row for posting
+    if (
+      isScheduled &&
+      (operation === 'auto' ||
+        operation === 'chat' ||
+        !operation ||
+        operation === 'read')
+    ) {
+      operation = 'read_next_daily';
+      node = {
+        ...node,
+        data: {
+          ...node.data,
+          operation: 'read_next_daily',
+          dailyPickMode: String(node.data['dailyPickMode'] ?? 'unposted'),
+        },
+      };
+    }
     const message = String(
       context.data['message'] ?? context.data['body'] ?? '',
     ).trim();
@@ -600,22 +618,33 @@ export class GoogleSheetsHandler implements NodeHandler {
         context.data,
       ).trim() || 'A1:Z1000';
     const range = this.qualifyRange(sheetName, rawRange);
-    const pickMode = String(
+    const pickModeRaw = String(
       node.data['dailyPickMode'] ?? node.data['pickMode'] ?? 'unposted',
     )
       .trim()
       .toLowerCase();
+    const isScheduled =
+      context.data['_scheduled'] === true ||
+      context.data['triggerType'] === 'schedule';
+    // Schedule always queues next unposted row. "explicit" is only via requestedDataRow (chat).
+    const pickMode = isScheduled
+      ? 'unposted'
+      : !pickModeRaw || pickModeRaw === 'explicit'
+        ? 'unposted'
+        : pickModeRaw;
     const postStatusColumn =
       String(node.data['postStatusColumn'] ?? 'Post').trim() || 'Post';
-    // 1-based data row from chat: "second row" → 2, "row 3" → 3
-    const requestedDataRow = Math.max(
-      0,
-      Number(
-        node.data['requestedDataRow'] ??
-          context.data['requestedDataRow'] ??
+    // 1-based data row from chat only — schedule never pins a row
+    const requestedDataRow = isScheduled
+      ? 0
+      : Math.max(
           0,
-      ) || 0,
-    );
+          Number(
+            node.data['requestedDataRow'] ??
+              context.data['requestedDataRow'] ??
+              0,
+          ) || 0,
+        );
 
     if (dryRun) {
       return {
@@ -763,10 +792,16 @@ export class GoogleSheetsHandler implements NodeHandler {
       );
     }
 
-    const mapped = this.mapDailyPostRow(headers, chosen.row);
+    const mapped = this.mapDailyPostRow(headers, chosen.row, {
+      messageColumn: String(node.data['messageColumn'] ?? '').trim(),
+      imagePromptColumn: String(node.data['imagePromptColumn'] ?? '').trim(),
+      imageUrlColumn: String(node.data['imageUrlColumn'] ?? '').trim(),
+      videoPromptColumn: String(node.data['videoPromptColumn'] ?? '').trim(),
+    });
     const nextPost = {
       message: mapped.message,
       imagePrompt: mapped.imagePrompt,
+      videoPrompt: mapped.videoPrompt,
       link: mapped.link,
       imageUrl: mapped.imageUrl,
       title: mapped.title,
@@ -781,6 +816,7 @@ export class GoogleSheetsHandler implements NodeHandler {
       .join('\n')
       .trim();
     const wantImage = !!mapped.imagePrompt.trim();
+    const wantVideo = !!mapped.videoPrompt.trim();
 
     let postColLetter = '';
     if (postColIdx >= 0) {
@@ -803,7 +839,7 @@ export class GoogleSheetsHandler implements NodeHandler {
     }
 
     this.logger.log(
-      `Sheet queue row ${nextPost.sheetRow} (${sheetName}) pick=${pickMode} image=${wantImage}`,
+      `Sheet queue row ${nextPost.sheetRow} (${sheetName}) pick=${pickMode} image=${wantImage} video=${wantVideo}`,
     );
 
     return {
@@ -815,6 +851,7 @@ export class GoogleSheetsHandler implements NodeHandler {
         link: mapped.link,
         imageUrl: mapped.imageUrl,
         imagePrompt: mapped.imagePrompt,
+        videoPrompt: mapped.videoPrompt || context.data['videoPrompt'],
         slackImagePrompt: mapped.imagePrompt,
         generateImage: wantImage ? 'true' : context.data['generateImage'],
         _wantSlackImage: wantImage,
@@ -916,7 +953,8 @@ export class GoogleSheetsHandler implements NodeHandler {
     const m =
       text.match(/\brow\s*(?:#|number|no\.?|=|:)?\s*(\d+)\b/i) ||
       text.match(/\bget\s+(\d+)\s*(?:st|nd|rd|th)?\s*row\b/i) ||
-      text.match(/\b(\d+)\s*(?:st|nd|rd|th)?\s*row\b/i);
+      // Require ordinal suffix OR "row N" — do NOT match "1) … unposted row"
+      text.match(/\b(\d+)(?:st|nd|rd|th)\s+row\b/i);
     if (m?.[1]) {
       const n = Number(m[1]);
       if (n >= 1 && n <= 5000) return n;
@@ -927,9 +965,16 @@ export class GoogleSheetsHandler implements NodeHandler {
   private mapDailyPostRow(
     headers: string[],
     row: string[],
+    opts?: {
+      messageColumn?: string;
+      imagePromptColumn?: string;
+      imageUrlColumn?: string;
+      videoPromptColumn?: string;
+    },
   ): {
     message: string;
     imagePrompt: string;
+    videoPrompt: string;
     link: string;
     imageUrl: string;
     title: string;
@@ -937,7 +982,7 @@ export class GoogleSheetsHandler implements NodeHandler {
     const norm = (s: string) =>
       s.toLowerCase().replace(/[^a-z0-9]+/g, '');
     const get = (...aliases: string[]) => {
-      const wanted = aliases.map(norm);
+      const wanted = aliases.map(norm).filter(Boolean);
       for (let i = 0; i < headers.length; i++) {
         if (wanted.includes(norm(headers[i]))) {
           return String(row[i] ?? '').trim();
@@ -946,34 +991,71 @@ export class GoogleSheetsHandler implements NodeHandler {
       return '';
     };
 
-    // Do not alias "post" — that matches the Post status column
+    const getExactColumn = (columnName?: string) => {
+      const name = String(columnName ?? '').trim();
+      if (!name) return '';
+      return get(name);
+    };
+
+    // Prefer Message/Caption — never fall back to Date / Id columns as caption
+    const fromConfigured =
+      getExactColumn(opts?.messageColumn) ||
+      get('message', 'text', 'caption', 'description', 'body', 'content');
+
+    const skipHeader = new Set([
+      'post',
+      'status',
+      'posted',
+      'poststatus',
+      'imageprompt',
+      'imageurl',
+      'videoprompt',
+      'videourl',
+      'date',
+      'dates',
+      'id',
+      'row',
+      'timestamp',
+      'time',
+      'created',
+      'updated',
+    ]);
+
     const message =
-      get('message', 'text', 'caption', 'body', 'content') ||
+      fromConfigured ||
       row
-        .map((c, i) => ({ c: String(c ?? '').trim(), h: norm(headers[i] ?? '') }))
-        .filter(
-          (x) =>
-            x.c &&
-            x.h !== 'post' &&
-            x.h !== 'status' &&
-            x.h !== 'posted' &&
-            x.h !== 'poststatus' &&
-            x.h !== 'imageprompt',
-        )
+        .map((c, i) => ({
+          c: String(c ?? '').trim(),
+          h: norm(headers[i] ?? ''),
+        }))
+        .filter((x) => x.c && !skipHeader.has(x.h))
         .map((x) => x.c)[0] ||
       '';
 
     return {
       message,
-      imagePrompt: get(
-        'imageprompt',
-        'image_prompt',
-        'prompt',
-        'imgprompt',
-        'aiimage',
-      ),
+      imagePrompt:
+        getExactColumn(opts?.imagePromptColumn) ||
+        get(
+          'imageprompt',
+          'image_prompt',
+          'prompt',
+          'imgprompt',
+          'aiimage',
+        ),
+      videoPrompt:
+        getExactColumn(opts?.videoPromptColumn) ||
+        get(
+          'videoprompt',
+          'video_prompt',
+          'reelprompt',
+          'aivideo',
+          'videodescription',
+        ),
       link: get('link', 'url', 'href'),
-      imageUrl: get('imageurl', 'image', 'photo', 'img'),
+      imageUrl:
+        getExactColumn(opts?.imageUrlColumn) ||
+        get('imageurl', 'image', 'photo', 'img'),
       title: get('title', 'heading', 'subject'),
     };
   }

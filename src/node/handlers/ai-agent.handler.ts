@@ -1081,7 +1081,15 @@ export class AiAgentHandler implements NodeHandler {
                 videoPrompt: {
                   type: 'string',
                   description:
-                    'AI video prompt. Required when the user asks to generate a video and VideoUrl is empty.',
+                    'AI video brief. Example: "create a motivate video 10s in Urdu". Include duration and language when the user asks.',
+                },
+                language: {
+                  type: 'string',
+                  description: 'Narration language: english, urdu, hindi, arabic',
+                },
+                durationSec: {
+                  type: 'number',
+                  description: 'Target video length in seconds (4–12)',
                 },
                 imagePrompt: {
                   type: 'string',
@@ -2040,11 +2048,27 @@ export class AiAgentHandler implements NodeHandler {
           args['videoPrompt'] != null ? String(args['videoPrompt']).trim() : '';
         const argVideoUrl =
           args['videoUrl'] != null ? String(args['videoUrl']).trim() : '';
+        const nextVp = String(
+          (context.data['nextPost'] as { videoPrompt?: string } | undefined)
+            ?.videoPrompt ?? '',
+        ).trim();
         const ctxVideoPrompt = String(context.data['videoPrompt'] ?? '').trim();
-        const videoPrompt = argVideoPrompt || ctxVideoPrompt;
+        const videoPrompt = argVideoPrompt || nextVp || ctxVideoPrompt;
         if (videoPrompt) {
           data['videoPrompt'] = videoPrompt;
           context.data['videoPrompt'] = videoPrompt;
+        }
+        const lang =
+          args['language'] != null ? String(args['language']).trim() : '';
+        if (lang) {
+          context.data['videoPrompt'] =
+            `${context.data['videoPrompt'] || videoPrompt} in ${lang}`.trim();
+        }
+        const dur =
+          args['durationSec'] != null ? Number(args['durationSec']) : NaN;
+        if (Number.isFinite(dur) && dur > 0) {
+          context.data['videoPrompt'] =
+            `${context.data['videoPrompt'] || videoPrompt} ${Math.round(dur)}s`.trim();
         }
         if (/^https:\/\//i.test(argVideoUrl)) {
           data['videoUrl'] = argVideoUrl;
