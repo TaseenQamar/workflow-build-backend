@@ -676,7 +676,8 @@ export class TikTokHandler implements NodeHandler {
     if (input.videoPrompt) {
       const generated = await this.openai.generateVideo(input.videoPrompt, {
         aspectRatio: '9:16',
-        duration: 5,
+        duration: 6,
+        audio: true,
         imageUrl: /^https:\/\//i.test(input.imageUrl)
           ? input.imageUrl
           : undefined,
@@ -709,8 +710,12 @@ export class TikTokHandler implements NodeHandler {
     }
     if (imageBuf?.length) {
       try {
-        const mp4 = await this.imageToVerticalMp4(imageBuf, 5);
-        return { buffer: mp4, source: 'image_to_video' };
+        const narration =
+          input.videoPrompt ||
+          input.imagePrompt ||
+          'Cinematic short video for TikTok';
+        const mp4 = await this.imageToVerticalMp4(imageBuf, 7, narration);
+        return { buffer: mp4, source: 'image_to_video_motion_voice' };
       } catch (err) {
         const msg =
           err instanceof Error
@@ -750,39 +755,125 @@ export class TikTokHandler implements NodeHandler {
     }
   }
 
+  /** Still image → 9:16 MP4 with Ken Burns zoom + spoken narration (macOS say / espeak / soft pad). */
   private async imageToVerticalMp4(
     image: Buffer,
     seconds: number,
+    narration?: string,
   ): Promise<Buffer> {
     const dir = await mkdtemp(join(tmpdir(), 'tt-media-'));
     const inPath = join(dir, 'in.jpg');
     const outPath = join(dir, 'out.mp4');
+    const voiceAiff = join(dir, 'voice.aiff');
+    const voiceWav = join(dir, 'voice.wav');
+    const dur = Math.max(5, Math.min(seconds, 12));
     await writeFile(inPath, image);
+
+    const spoken = this.narrationScript(narration);
+    let hasVoice = false;
     try {
-      await execFileAsync(
-        'ffmpeg',
-        [
-          '-y',
-          '-loop',
-          '1',
-          '-i',
-          inPath,
-          '-t',
-          String(Math.max(3, Math.min(seconds, 12))),
-          '-vf',
-          'scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,format=yuv420p',
-          '-r',
-          '30',
-          '-c:v',
-          'libx264',
-          '-pix_fmt',
-          'yuv420p',
-          '-movflags',
-          '+faststart',
-          outPath,
-        ],
-        { timeout: 120_000 },
-      );
+      await execFileAsync('say', ['-o', voiceAiff, spoken], {
+        timeout: 30_000,
+      });
+      hasVoice = true;
+    } catch {
+      try {
+        await execFileAsync(
+          'espeak',
+          ['-w', voiceWav, spoken],
+          { timeout: 30_000 },
+        );
+        hasVoice = true;
+      } catch {
+        hasVoice = false;
+      }
+    }
+
+    const voiceFile = hasVoice
+      ? (await this.fileExists(voiceAiff))
+        ? voiceAiff
+        : voiceWav
+      : '';
+
+    // Ken Burns: slow zoom so the clip feels like a reel, not a frozen photo
+    const vf =
+      `scale=900:1600:force_original_aspect_ratio=increase,` +
+      `crop=720:1280,` +
+      `zoompan=z='min(1.0+0.0015*on,1.2)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=720x1280:fps=30,` +
+      `format=yuv420p`;
+
+    try {
+      if (voiceFile) {
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-loop',
+            '1',
+            '-i',
+            inPath,
+            '-i',
+            voiceFile,
+            '-vf',
+            vf,
+            '-t',
+            String(dur),
+            '-c:v',
+            'libx264',
+            '-pix_fmt',
+            'yuv420p',
+            '-c:a',
+            'aac',
+            '-ac',
+            '2',
+            '-ar',
+            '44100',
+            '-shortest',
+            '-movflags',
+            '+faststart',
+            outPath,
+          ],
+          { timeout: 120_000 },
+        );
+      } else {
+        // Soft ambient pad so the reel is not completely silent
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-loop',
+            '1',
+            '-i',
+            inPath,
+            '-f',
+            'lavfi',
+            '-i',
+            `sine=frequency=220:sample_rate=44100:duration=${dur}`,
+            '-f',
+            'lavfi',
+            '-i',
+            `sine=frequency=330:sample_rate=44100:duration=${dur}`,
+            '-filter_complex',
+            `[0:v]${vf}[v];[1:a][2:a]amix=inputs=2:duration=longest,volume=0.08,afade=t=in:st=0:d=0.8,afade=t=out:st=${Math.max(1, dur - 1)}:d=0.8[a]`,
+            '-map',
+            '[v]',
+            '-map',
+            '[a]',
+            '-t',
+            String(dur),
+            '-c:v',
+            'libx264',
+            '-pix_fmt',
+            'yuv420p',
+            '-c:a',
+            'aac',
+            '-movflags',
+            '+faststart',
+            outPath,
+          ],
+          { timeout: 120_000 },
+        );
+      }
       return await readFile(outPath);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -790,8 +881,32 @@ export class TikTokHandler implements NodeHandler {
         `ffmpeg is required to turn AI images into TikTok videos (${msg}). Install ffmpeg, or provide a VideoUrl / AI video.`,
       );
     } finally {
-      await unlink(inPath).catch(() => undefined);
-      await unlink(outPath).catch(() => undefined);
+      await Promise.all(
+        [inPath, outPath, voiceAiff, voiceWav].map((p) =>
+          unlink(p).catch(() => undefined),
+        ),
+      );
+    }
+  }
+
+  private narrationScript(raw?: string): string {
+    const t = String(raw ?? '')
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/[#*_`]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!t) return 'Enjoy this short cinematic reel.';
+    // Keep TTS short so audio fits a 5–8s clip
+    const cut = t.length > 160 ? `${t.slice(0, 157)}…` : t;
+    return cut;
+  }
+
+  private async fileExists(path: string): Promise<boolean> {
+    try {
+      await readFile(path);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -804,6 +919,9 @@ export class TikTokHandler implements NodeHandler {
     }
     if (/401|access_token|expired/i.test(raw)) {
       return 'Access token invalid/expired — run TikTok OAuth again and paste the new token.';
+    }
+    if (/POLLINATIONS_API_KEY|pollinations/i.test(raw)) {
+      return 'Add POLLINATIONS_API_KEY in backend .env for real AI video with motion + voice. Without it we make a zoom reel from an AI image + narration.';
     }
     if (/ffmpeg/i.test(raw)) {
       return 'Install ffmpeg on the backend host, or supply a ready MP4 VideoUrl / Pollinations video key.';
