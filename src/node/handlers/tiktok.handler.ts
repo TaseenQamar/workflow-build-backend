@@ -715,11 +715,14 @@ export class TikTokHandler implements NodeHandler {
     }
     if (imageBuf?.length) {
       try {
+        // Never fall back to raw sheet/videoPrompt text — that reads like instructions
         const narration =
-          input.narration ||
-          input.videoPrompt ||
-          input.imagePrompt ||
-          'Cinematic short video for TikTok';
+          String(input.narration ?? '').trim() ||
+          this.buildNarration({
+            language: (input.language as 'en' | 'ur' | 'hi' | 'ar') || 'en',
+            durationSec: duration,
+            topic: 'motivation',
+          });
         const mp4 = await this.imageToVerticalMp4(
           imageBuf,
           duration,
@@ -961,25 +964,83 @@ export class TikTokHandler implements NodeHandler {
     durationSec: number;
     topic: string;
   }): string {
-    const topic = brief.topic || 'your dreams';
-    if (brief.language === 'ur') {
-      return `Aaj se shuru karo. ${topic} ke liye mehnat karo. Har chhota qadam aapko aage le jata hai. Himmat rakho — aap kar sakte ho. Cluster Valley AI.`;
-    }
-    if (brief.language === 'hi') {
-      return `आज से शुरू करें। ${topic} के लिए मेहनत करें। हर छोटा कदम आपको आगे ले जाता है। हिम्मत रखें — आप कर सकते हैं।`;
-    }
-    if (brief.language === 'ar') {
-      return `ابدأ اليوم. اعمل من أجل ${topic}. كل خطوة صغيرة تقودك إلى الأمام. أنت تستطيع.`;
-    }
-    // English — fit ~10s spoken length
-    return `Start today. Work for ${topic}. Every small step moves you forward. Stay consistent — you can do this. Cluster Valley AI.`;
+    // Spoken audio = ONE short motivation line only (never sheet prompt / brand / instructions)
+    const en = [
+      'Your only limit is the one you set for yourself.',
+      'Small steps every day become big results.',
+      'Discipline beats motivation when motivation fades.',
+      'Start before you feel ready.',
+      'Progress is better than perfection.',
+      'You do not have to be extreme, just consistent.',
+      'The hard days are building a stronger you.',
+      'Show up today. Future you will thank you.',
+      'Doubt kills more dreams than failure ever will.',
+      'Keep going. Quiet progress still counts.',
+      'One focused hour can change your whole week.',
+      'Be proud of how far you have already come.',
+      'Your comeback starts with one decision.',
+      'Stop waiting for perfect. Begin with possible.',
+      'Energy follows action. Move first.',
+      'You are closer than you think. Do not quit.',
+      'Win the morning, and you win the day.',
+      'Courage is doing it scared.',
+      'Make today count in one honest effort.',
+      'Believe it, then build it.',
+    ];
+    const ur = [
+      'Apni mehnat par yakeen rakho.',
+      'Chhote qadam bhi bari kamyabi banate hain.',
+      'Himmat rakho, raasta khud banega.',
+      'Aaj ka ek faisla kal badal sakta hai.',
+      'Thakna normal hai, rukna zaroori nahi.',
+      'Koshish jaari rakho, natija aayega.',
+      'Apne aap se wada karo: main rukunga nahi.',
+      'Mushkil waqt hi asal taqat banata hai.',
+      'Sapne dekhna kaafi nahi, amal zaroori hai.',
+      'Har subah naya mauqa hai. Istemal karo.',
+      'Kamzor feel hona theek hai, haar maanna nahi.',
+      'Khud par invest karo, koi aur nahi karega.',
+      'Aage badho, peeche mat dekho.',
+      'Sabr aur mehnat sab jeet late hain.',
+      'Tum kar sakte ho. Bas shuru karo.',
+    ];
+    const hi = [
+      'अपनी मेहनत पर भरोसा रखो।',
+      'छोटे कदम भी बड़ी सफलता बनाते हैं।',
+      'हिम्मत रखो, रास्ता खुद बनेगा।',
+      'आज का एक फैसला कल बदल सकता है।',
+      'कोशिश जारी रखो, नतीजा आएगा।',
+      'रुको मत। आगे बढ़ो।',
+      'सपने देखने से काम नहीं, अमल जरूरी है।',
+      'हर सुबह नया मौका है। इस्तेमाल करो।',
+      'तुम कर सकते हो। बस शुरू करो।',
+      'मेहनत कभी बेकार नहीं जाती।',
+    ];
+    const ar = [
+      'ثق بجهدك.',
+      'الخطوات الصغيرة تصنع نتائج كبيرة.',
+      'لا تتوقف. استمر.',
+      'ابدأ اليوم ولو كان صعباً.',
+      'أنت أقوى مما تظن.',
+    ];
+
+    const pool =
+      brief.language === 'ur'
+        ? ur
+        : brief.language === 'hi'
+          ? hi
+          : brief.language === 'ar'
+            ? ar
+            : en;
+    const idx = Math.floor(Math.random() * pool.length);
+    return pool[idx] ?? en[0];
   }
 
   private pickSayVoice(language: string): string {
     switch (language) {
       case 'ur':
       case 'hi':
-        return 'Lekha'; // Hindi voice — best available for Urdu/Hindi on macOS
+        return 'Lekha';
       case 'ar':
         return 'Samantha';
       default:
@@ -988,14 +1049,24 @@ export class TikTokHandler implements NodeHandler {
   }
 
   private narrationScript(raw?: string): string {
+    // Keep exactly the motivation line — do not expand or append branding
     const t = String(raw ?? '')
       .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/\bcluster\s*valley\s*ai\b/gi, ' ')
+      .replace(/\b(create|generate|make|motivate\s+video|video\s+\d+\s*s?|tiktok|reel)\b/gi, ' ')
       .replace(/[#*_`]+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!t) return 'Stay motivated. Keep going. You can do this.';
-    const cut = t.length > 220 ? `${t.slice(0, 217)}…` : t;
-    return cut;
+    if (!t || t.length < 8) {
+      return 'Your only limit is the one you set for yourself.';
+    }
+    // If it still looks like a sheet instruction, replace with a clean line
+    if (
+      /create|generate|prompt|excel|sheet|column|post on|10s|seconds/i.test(t)
+    ) {
+      return 'Small steps every day become big results.';
+    }
+    return t.length > 140 ? `${t.slice(0, 137)}…` : t;
   }
 
   private async fileExists(path: string): Promise<boolean> {
