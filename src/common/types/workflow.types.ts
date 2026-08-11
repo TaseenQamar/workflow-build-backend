@@ -25,6 +25,7 @@ export type NodeType =
   | 'whatsapp'
   | 'twitter'
   | 'tiktok'
+  | 'youtube'
   | 'linkedin'
   | 'set'
   | 'filter'

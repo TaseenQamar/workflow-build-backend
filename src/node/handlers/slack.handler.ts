@@ -62,10 +62,19 @@ export class SlackHandler implements NodeHandler {
       slackNotifyBody: defaultMessage,
     }).trim();
 
-    const finalMessage =
-      !message || message === 'Hello!' || message === 'Workflow notification'
-        ? defaultMessage
-        : message;
+    const finalMessage = (() => {
+      let msg =
+        !message || message === 'Hello!' || message === 'Workflow notification'
+          ? defaultMessage
+          : message;
+      const stamp = String(
+        context.data['scheduledAtLocal'] ?? context.data['postStamp'] ?? '',
+      ).trim();
+      if (stamp && msg && !msg.includes(stamp)) {
+        msg = `${msg}\n\n${stamp}`;
+      }
+      return msg;
+    })();
 
     const channel = interpolateTemplate(
       String(node.data['channel'] ?? context.data['slackChannel'] ?? ''),

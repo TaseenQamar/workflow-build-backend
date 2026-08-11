@@ -63,6 +63,7 @@ model Workflow {
   executions Execution[]
   triggers   Trigger[]
   schedules  Schedule[]
+  chatThreads WorkflowChatThread[]
 
   @@index([status])
   @@index([active])
@@ -151,6 +152,21 @@ model Schedule {
 
   @@index([workflowId])
   @@index([active])
+}
+
+/// UI chat threads per workflow (New chat / switch / delete)
+model WorkflowChatThread {
+  id         String   @id @default(uuid())
+  workflowId String
+  title      String   @default("New chat")
+  /// [{ id, role, text, at }]
+  messages   Json     @default("[]")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([workflowId, updatedAt])
 }
 
 /// n8n-style Window Buffer Memory — one row per chat session

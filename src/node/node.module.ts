@@ -48,6 +48,7 @@ import {
   TwitterHandler,
 } from './handlers/social-nodes.handlers';
 import { TikTokHandler } from './handlers/tiktok.handler';
+import { YoutubeHandler } from './handlers/youtube.handler';
 import { NodeController } from './node.controller';
 
 const EXTRA_HANDLERS = [
@@ -76,6 +77,7 @@ const EXTRA_HANDLERS = [
   WhatsAppHandler,
   TwitterHandler,
   TikTokHandler,
+  YoutubeHandler,
 ];
 
 @Module({

@@ -67,6 +67,14 @@ export class TikTokHandler implements NodeHandler {
     const postMode = String(node.data['postMode'] ?? 'DIRECT_POST')
       .trim()
       .toUpperCase();
+    const videoTool = String(node.data['videoTool'] ?? '')
+      .trim()
+      .toLowerCase();
+    const videoModel = String(node.data['videoModel'] ?? '').trim();
+    if (videoTool && videoTool !== 'default' && videoTool !== 'settings') {
+      context.data['videoTool'] = videoTool;
+    }
+    if (videoModel) context.data['videoModel'] = videoModel;
 
     const captionColumn = interpolateTemplate(
       String(node.data['captionColumn'] ?? '').trim(),
@@ -76,19 +84,37 @@ export class TikTokHandler implements NodeHandler {
     const agentCaption = this.sheetMark.resolveCaption(context);
     const hasSheetRowData =
       !!context.data['_sheetMark'] || !!context.data['nextPost'];
+    // Sheet is optional: only pull caption from sheet when a row was actually loaded
     if (hasSheetRowData && agentCaption) {
       message = agentCaption;
-    } else if (captionColumn) {
+    } else if (hasSheetRowData && captionColumn) {
       message = this.sheetMark.resolveSheetColumn(context, captionColumn);
       if (message) context.data['message'] = message;
     }
-    if (!message) message = this.sheetMark.resolveCaption(context);
+    if (!message && hasSheetRowData) {
+      message = this.sheetMark.resolveCaption(context);
+    }
     if (!message) {
       message = interpolateTemplate(
-        String(node.data['message'] ?? node.data['text'] ?? '{{message}}'),
+        String(node.data['message'] ?? node.data['text'] ?? ''),
         context.data,
       ).trim();
     }
+    if (!message || /\{\{[\w.]+\}\}/.test(message)) {
+      message = String(context.data['message'] ?? '').trim();
+    }
+    if (/\{\{[\w.]+\}\}/.test(message)) message = '';
+
+    const chatTextEarly = String(
+      context.data['_chatUserMessage'] ??
+        context.data['userMessage'] ??
+        context.data['chatInput'] ??
+        '',
+    ).trim();
+    if (!message && chatTextEarly) {
+      message = chatTextEarly;
+    }
+
     const stamp = String(
       context.data['scheduledAtLocal'] ?? context.data['postStamp'] ?? '',
     ).trim();
@@ -110,12 +136,12 @@ export class TikTokHandler implements NodeHandler {
     this.applyHttpsColumn(node, context, 'videoUrlColumn', 'videoUrl');
 
     const nodeImageUrl = interpolateTemplate(
-      String(node.data['imageUrl'] ?? '{{imageUrl}}'),
+      String(node.data['imageUrl'] ?? ''),
       context.data,
     ).trim();
     if (/^https:\/\//i.test(nodeImageUrl)) context.data['imageUrl'] = nodeImageUrl;
     const nodeImagePrompt = interpolateTemplate(
-      String(node.data['imagePrompt'] ?? '{{imagePrompt}}'),
+      String(node.data['imagePrompt'] ?? ''),
       context.data,
     ).trim();
     if (nodeImagePrompt && !nodeImagePrompt.includes('{{')) {
@@ -123,35 +149,34 @@ export class TikTokHandler implements NodeHandler {
       context.data['slackImagePrompt'] = nodeImagePrompt;
     }
     const nodeVideoUrl = interpolateTemplate(
-      String(node.data['videoUrl'] ?? '{{videoUrl}}'),
+      String(node.data['videoUrl'] ?? ''),
       context.data,
     ).trim();
     if (/^https:\/\//i.test(nodeVideoUrl)) context.data['videoUrl'] = nodeVideoUrl;
     const nodeVideoPrompt = interpolateTemplate(
-      String(node.data['videoPrompt'] ?? '{{videoPrompt}}'),
+      String(node.data['videoPrompt'] ?? ''),
       context.data,
     ).trim();
     if (nodeVideoPrompt && !nodeVideoPrompt.includes('{{')) {
       context.data['videoPrompt'] = nodeVideoPrompt;
     }
 
-    const chatText = String(
-      context.data['_chatUserMessage'] ??
-        context.data['userMessage'] ??
-        context.data['chatInput'] ??
-        '',
-    ).trim();
+    const chatText = chatTextEarly;
     const videoUrl = String(context.data['videoUrl'] ?? '').trim();
     let videoPrompt = String(context.data['videoPrompt'] ?? '').trim();
+    if (videoPrompt.includes('{{')) videoPrompt = '';
     // Prefer sheet nextPost.videoPrompt when column mapping missed it
     const next = context.data['nextPost'] as
       | { videoPrompt?: string; imagePrompt?: string; message?: string }
       | undefined;
-    if (!videoPrompt) {
+    if (!videoPrompt && hasSheetRowData) {
       videoPrompt = String(next?.videoPrompt ?? '').trim();
     }
-    if (!videoPrompt) {
+    if (!videoPrompt && hasSheetRowData) {
       videoPrompt = this.sheetMark.resolveSheetColumn(context, 'videoPrompt');
+    }
+    if (!videoPrompt && chatText) {
+      videoPrompt = chatText;
     }
     let imagePrompt = this.sheetMark.getImagePrompt(context);
     const existingImage = this.sheetMark.getExistingImageUrl(context);
@@ -159,16 +184,34 @@ export class TikTokHandler implements NodeHandler {
       .filter(Boolean)
       .join('\n');
     const brief = this.parseVideoBrief(combinedBrief);
+    const nodeDurRaw = Number(node.data['durationSec']);
+    const chatSpecifiedDuration = /\b(\d{1,2})\s*(s|sec|secs|second|seconds)\b/i.test(
+      combinedBrief,
+    );
+    if (
+      !chatSpecifiedDuration &&
+      Number.isFinite(nodeDurRaw) &&
+      nodeDurRaw >= 10
+    ) {
+      brief.durationSec = Math.max(10, Math.min(Math.round(nodeDurRaw), 30));
+    } else {
+      brief.durationSec = Math.max(10, Math.min(brief.durationSec, 30));
+    }
     const mediaPrompt =
       brief.visualPrompt ||
       videoPrompt ||
       imagePrompt ||
       message ||
       this.promptFromChat(chatText) ||
-      'Vertical 9:16 cinematic motivational short video for TikTok, vibrant lighting, high quality, smooth motion';
+      'Vertical 9:16 cinematic short video for TikTok, vibrant lighting, high quality, smooth motion';
     if (!videoPrompt) videoPrompt = mediaPrompt;
     if (!imagePrompt) imagePrompt = mediaPrompt;
-    const narration = this.buildNarration(brief);
+    const narration = this.buildNarration(brief, {
+      message,
+      videoPrompt,
+      chatText,
+      imagePrompt,
+    });
     context.data['videoPrompt'] = videoPrompt;
     context.data['imagePrompt'] = imagePrompt;
     context.data['slackImagePrompt'] = imagePrompt;
@@ -176,10 +219,7 @@ export class TikTokHandler implements NodeHandler {
     context.data['_tiktokDuration'] = brief.durationSec;
     context.data['_tiktokLanguage'] = brief.language;
     if (!message) {
-      message =
-        brief.language === 'ur'
-          ? 'Motivation — Cluster Valley AI'
-          : 'Motivation — Cluster Valley AI';
+      message = narration.slice(0, 90) || 'Short — Cluster Valley AI';
     }
 
     const dryRun = String(node.data['dryRun'] ?? 'false') === 'true';
@@ -279,10 +319,17 @@ export class TikTokHandler implements NodeHandler {
         }
       }
 
+      // Never seed AI video from a freshly generated still (that becomes I2V / “image slide”).
+      // Only use a user-supplied ImageUrl as start frame.
+      const userSeedImage =
+        !imageGenerated && /^https:\/\//i.test(existingImage)
+          ? existingImage
+          : '';
       const video = await this.resolveVideoBuffer(context, {
         videoUrl,
         videoPrompt: mediaPrompt,
         imageUrl,
+        seedImageUrl: userSeedImage,
         imagePrompt: mediaPrompt,
         narration,
         durationSec: brief.durationSec,
@@ -650,19 +697,39 @@ export class TikTokHandler implements NodeHandler {
     return { publishId, status: last, failReason };
   }
 
-  private async resolveVideoBuffer(
+  /** Shared short-form MP4 builder (TikTok + YouTube Shorts). */
+  async prepareShortFormVideo(
     context: ExecutionContext,
     input: {
       videoUrl: string;
       videoPrompt: string;
       imageUrl: string;
+      /** User-supplied start frame only — never AI-generated stills */
+      seedImageUrl?: string;
       imagePrompt: string;
       narration?: string;
       durationSec?: number;
       language?: string;
     },
   ): Promise<{ buffer: Buffer; source: string; error?: string }> {
-    const duration = Math.max(4, Math.min(Number(input.durationSec) || 7, 12));
+    return this.resolveVideoBuffer(context, input);
+  }
+
+  private async resolveVideoBuffer(
+    context: ExecutionContext,
+    input: {
+      videoUrl: string;
+      videoPrompt: string;
+      imageUrl: string;
+      seedImageUrl?: string;
+      imagePrompt: string;
+      narration?: string;
+      durationSec?: number;
+      language?: string;
+    },
+  ): Promise<{ buffer: Buffer; source: string; error?: string }> {
+    // TikTok reels: always at least 10 seconds
+    const duration = Math.max(10, Math.min(Number(input.durationSec) || 10, 30));
     if (/^https:\/\//i.test(input.videoUrl)) {
       try {
         const downloaded = await this.downloadBinary(input.videoUrl);
@@ -678,16 +745,45 @@ export class TikTokHandler implements NodeHandler {
       }
     }
 
+    const narration =
+      String(input.narration ?? '').trim() ||
+      this.buildNarration({
+        language: (input.language as 'en' | 'ur' | 'hi' | 'ar') || 'en',
+        durationSec: duration,
+        topic: 'motivation',
+      });
+
     if (input.videoPrompt) {
-      const generated = await this.openai.generateVideo(input.videoPrompt, {
+      const toolOverride = String(
+        (context.data['_videoTool'] as string) ||
+          (context.data['videoTool'] as string) ||
+          '',
+      ).trim();
+      const modelOverride = String(
+        (context.data['_videoModel'] as string) ||
+          (context.data['videoModel'] as string) ||
+          '',
+      ).trim();
+      const seed =
+        String(input.seedImageUrl ?? '').trim() ||
+        // Only treat imageUrl as seed when caller explicitly marked it via seedImageUrl
+        '';
+      const aiPrompt = this.buildAiVideoPrompt({
+        visual: input.videoPrompt,
+        narration,
+        durationSec: duration,
+      });
+      const generated = await this.openai.generateVideo(aiPrompt, {
         aspectRatio: '9:16',
         duration,
         audio: true,
-        imageUrl: /^https:\/\//i.test(input.imageUrl)
-          ? input.imageUrl
-          : undefined,
+        imageUrl: /^https:\/\//i.test(seed) ? seed : undefined,
+        tool: toolOverride || undefined,
+        model: modelOverride || undefined,
       });
       if (generated.buffer?.length) {
+        context.data['_videoSource'] = generated.provider || 'ai_video';
+        context.data['_videoNarration'] = narration;
         return {
           buffer: generated.buffer,
           source: generated.provider || 'ai_video',
@@ -695,64 +791,251 @@ export class TikTokHandler implements NodeHandler {
       }
       if (generated.error) {
         this.logger.warn(`TikTok AI video: ${generated.error}`);
+        context.data['_videoAiError'] = generated.error;
+        // No pollen / payment — fail fast (long image fallback was causing "Stream ended without result")
+        if (
+          /balance is 0|insufficient balance|payment_required|402|pollen/i.test(
+            generated.error,
+          )
+        ) {
+          return {
+            buffer: Buffer.alloc(0),
+            source: 'ai_video_payment',
+            error: generated.error,
+          };
+        }
       }
     }
 
-    let imageBuf: Buffer | null = null;
-    if (/^https:\/\//i.test(input.imageUrl)) {
-      try {
-        imageBuf = await this.downloadBinary(input.imageUrl);
-      } catch {
-        imageBuf = null;
-      }
-    }
-    if (!imageBuf?.length && input.imagePrompt) {
-      const img = await this.openai.generateImage(input.imagePrompt);
-      if (img.buffer?.length) imageBuf = img.buffer;
-      else if (img.error) {
-        this.logger.warn(`TikTok image gen for video: ${img.error}`);
-      }
-    }
-    if (imageBuf?.length) {
-      try {
-        // Never fall back to raw sheet/videoPrompt text — that reads like instructions
-        const narration =
-          String(input.narration ?? '').trim() ||
-          this.buildNarration({
-            language: (input.language as 'en' | 'ur' | 'hi' | 'ar') || 'en',
-            durationSec: duration,
-            topic: 'motivation',
-          });
-        const mp4 = await this.imageToVerticalMp4(
-          imageBuf,
-          duration,
-          narration,
-          input.language || 'en',
-        );
-        return { buffer: mp4, source: 'image_to_video_motion_voice' };
-      } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'ffmpeg image→video conversion failed';
-        this.logger.warn(`TikTok image→video: ${msg}`);
+    try {
+      const mp4 = await this.buildMultiSceneReel({
+        prompt: input.imagePrompt || input.videoPrompt || 'cartoon reel',
+        seedImageUrl: /^https:\/\//i.test(String(input.seedImageUrl ?? ''))
+          ? String(input.seedImageUrl)
+          : '',
+        durationSec: duration,
+        narration,
+        language: input.language || 'en',
+      });
+      if (mp4.length) {
+        context.data['_videoSource'] = 'multi_scene_reel_10s';
+        context.data['_videoNarration'] = narration;
+        const aiErr = String(context.data['_videoAiError'] ?? '').trim();
         return {
-          buffer: Buffer.alloc(0),
-          source: 'image_to_video',
-          error: /ENOENT|ffmpeg/i.test(msg)
-            ? 'ffmpeg is not installed on the backend (needed for image→video). Photo fallback will be used.'
-            : msg,
+          buffer: mp4,
+          source: 'multi_scene_reel_10s',
+          error: aiErr
+            ? `Fell back to image reel — AI video: ${aiErr}`
+            : undefined,
         };
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(`TikTok multi-scene reel: ${msg}`);
+      return {
+        buffer: Buffer.alloc(0),
+        source: 'multi_scene_reel',
+        error: /ENOENT|ffmpeg/i.test(msg)
+          ? 'ffmpeg is not installed on the backend (needed for reels).'
+          : msg,
+      };
     }
 
     return {
       buffer: Buffer.alloc(0),
       source: 'none',
       error: input.videoPrompt
-        ? 'AI video failed and no image could be generated for fallback'
+        ? String(context.data['_videoAiError'] ?? '') ||
+          'AI video failed and multi-scene reel could not be built'
         : 'No VideoUrl, AI video, or ImagePrompt available',
     };
+  }
+
+  /**
+   * CapCut-style brief: visuals + exact spoken line for models with audio (wan/veo).
+   */
+  private buildAiVideoPrompt(opts: {
+    visual: string;
+    narration: string;
+    durationSec: number;
+  }): string {
+    const visual = String(opts.visual || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 280);
+    const line = String(opts.narration || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 220);
+    const dur = Math.max(4, Math.min(opts.durationSec || 10, 30));
+    const speech = line
+      ? `A clear narrator speaks exactly these words and nothing else: "${line}". If a person appears, their mouth moves naturally with the speech.`
+      : 'Include natural ambient sound and a matching voiceover.';
+    return [
+      `Vertical 9:16 cinematic short video, ${dur} seconds, smooth real motion (not a slideshow).`,
+      visual ? `Scene: ${visual}.` : '',
+      speech,
+      'No text overlays, no subtitles burned in, no watermarks, high quality.',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  /**
+   * Real-feeling 10s+ reel without Pollinations video key:
+   * 3 AI cartoon/scene frames + zoom + crossfade + voice padded to full duration.
+   */
+  private async buildMultiSceneReel(opts: {
+    prompt: string;
+    seedImageUrl?: string;
+    durationSec: number;
+    narration: string;
+    language: string;
+  }): Promise<Buffer> {
+    const dur = Math.max(10, Math.min(opts.durationSec, 30));
+    const fps = 30;
+    const sceneCount = 3;
+    const framesPerScene = Math.round((dur * fps) / sceneCount);
+    const sceneDur = framesPerScene / fps;
+    const base = opts.prompt.trim() || 'cartoon cinematic vertical reel';
+    const scenePrompts = [
+      `${base}, wide establishing shot, vibrant cartoon style, 9:16`,
+      `${base}, medium action shot, dynamic cartoon style, 9:16`,
+      `${base}, close-up emotional beat, colorful cartoon style, 9:16`,
+    ];
+
+    const frames: Buffer[] = [];
+    if (opts.seedImageUrl) {
+      try {
+        const seed = await this.downloadBinary(opts.seedImageUrl);
+        if (seed.length) frames.push(seed);
+      } catch {
+        /* ignore */
+      }
+    }
+    for (const sp of scenePrompts) {
+      if (frames.length >= sceneCount) break;
+      const img = await this.openai.generateImage(sp);
+      if (img.buffer?.length) frames.push(img.buffer);
+    }
+    while (frames.length < sceneCount && frames.length > 0) {
+      frames.push(frames[frames.length - 1]!);
+    }
+    if (!frames.length) {
+      throw new Error('Could not generate scene images for the reel');
+    }
+
+    const dir = await mkdtemp(join(tmpdir(), 'tt-reel-'));
+    const outPath = join(dir, 'out.mp4');
+    const voiceAiff = join(dir, 'voice.aiff');
+    const voiceWav = join(dir, 'voice.wav');
+    const framePaths: string[] = [];
+    try {
+      for (let i = 0; i < frames.length; i++) {
+        const p = join(dir, `f${i}.jpg`);
+        await writeFile(p, frames[i]!);
+        framePaths.push(p);
+      }
+
+      const spoken = this.narrationScript(opts.narration);
+      const voice = this.pickSayVoice(opts.language);
+      let voiceFile = '';
+      try {
+        await execFileAsync('say', ['-v', voice, '-o', voiceAiff, spoken], {
+          timeout: 45_000,
+        });
+        voiceFile = voiceAiff;
+      } catch {
+        try {
+          await execFileAsync('say', ['-o', voiceAiff, spoken], {
+            timeout: 45_000,
+          });
+          voiceFile = voiceAiff;
+        } catch {
+          try {
+            await execFileAsync('espeak', ['-w', voiceWav, spoken], {
+              timeout: 45_000,
+            });
+            voiceFile = voiceWav;
+          } catch {
+            voiceFile = '';
+          }
+        }
+      }
+
+      const n = framePaths.length;
+      const args: string[] = ['-y'];
+      // Single still per scene; zoompan `d` forces exact frame count (full scene length)
+      for (const fp of framePaths) {
+        args.push('-i', fp);
+      }
+      if (voiceFile) {
+        args.push('-i', voiceFile);
+      } else {
+        args.push(
+          '-f',
+          'lavfi',
+          '-i',
+          `anullsrc=channel_layout=stereo:sample_rate=44100:duration=${dur}`,
+        );
+      }
+
+      // Ken Burns per scene + fade, concat, then pad audio to full reel length (no -shortest)
+      const vLabels: string[] = [];
+      const parts: string[] = [];
+      for (let i = 0; i < n; i++) {
+        const fadeOutStart = Math.max(0.2, sceneDur - 0.45);
+        const fadeIn = i === 0 ? '' : `fade=t=in:st=0:d=0.35,`;
+        const fadeOut =
+          i === n - 1 ? '' : `fade=t=out:st=${fadeOutStart}:d=0.35,`;
+        parts.push(
+          `[${i}:v]scale=800:1422:force_original_aspect_ratio=increase,crop=800:1422,` +
+            `zoompan=z='min(1.0+0.0012*on,1.18)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${framesPerScene}:s=720x1280:fps=${fps},` +
+            `${fadeIn}${fadeOut}format=yuv420p[v${i}]`,
+        );
+        vLabels.push(`[v${i}]`);
+      }
+      const audioIdx = n;
+      const totalDur = (framesPerScene * n) / fps;
+      parts.push(`${vLabels.join('')}concat=n=${n}:v=1:a=0[v]`);
+      parts.push(
+        `[${audioIdx}:a]apad=whole_dur=${totalDur},afade=t=in:st=0:d=0.25,afade=t=out:st=${Math.max(1, totalDur - 0.7)}:d=0.6,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a]`,
+      );
+
+      args.push(
+        '-filter_complex',
+        parts.join(';'),
+        '-map',
+        '[v]',
+        '-map',
+        '[a]',
+        '-t',
+        String(totalDur),
+        '-r',
+        String(fps),
+        '-c:v',
+        'libx264',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-ac',
+        '2',
+        '-ar',
+        '44100',
+        '-movflags',
+        '+faststart',
+        outPath,
+      );
+
+      await execFileAsync('ffmpeg', args, { timeout: 180_000 });
+      const buf = await readFile(outPath);
+      if (!buf.length) throw new Error('ffmpeg produced empty reel');
+      return buf;
+    } finally {
+      const cleanup = [...framePaths, outPath, voiceAiff, voiceWav];
+      await Promise.all(cleanup.map((p) => unlink(p).catch(() => undefined)));
+    }
   }
 
   private async downloadBinary(url: string): Promise<Buffer> {
@@ -766,148 +1049,6 @@ export class TikTokHandler implements NodeHandler {
       return Buffer.from(ab);
     } finally {
       clearTimeout(timer);
-    }
-  }
-
-  /** Still image → 9:16 MP4 with Ken Burns zoom + spoken narration (macOS say / espeak / soft pad). */
-  private async imageToVerticalMp4(
-    image: Buffer,
-    seconds: number,
-    narration?: string,
-    language = 'en',
-  ): Promise<Buffer> {
-    const dir = await mkdtemp(join(tmpdir(), 'tt-media-'));
-    const inPath = join(dir, 'in.jpg');
-    const outPath = join(dir, 'out.mp4');
-    const voiceAiff = join(dir, 'voice.aiff');
-    const voiceWav = join(dir, 'voice.wav');
-    const dur = Math.max(4, Math.min(seconds, 12));
-    await writeFile(inPath, image);
-
-    const spoken = this.narrationScript(narration);
-    const voice = this.pickSayVoice(language);
-    let hasVoice = false;
-    try {
-      await execFileAsync('say', ['-v', voice, '-o', voiceAiff, spoken], {
-        timeout: 45_000,
-      });
-      hasVoice = true;
-    } catch {
-      try {
-        await execFileAsync('say', ['-o', voiceAiff, spoken], {
-          timeout: 45_000,
-        });
-        hasVoice = true;
-      } catch {
-        try {
-          await execFileAsync(
-            'espeak',
-            ['-w', voiceWav, spoken],
-            { timeout: 45_000 },
-          );
-          hasVoice = true;
-        } catch {
-          hasVoice = false;
-        }
-      }
-    }
-
-    const voiceFile = hasVoice
-      ? (await this.fileExists(voiceAiff))
-        ? voiceAiff
-        : voiceWav
-      : '';
-
-    // Ken Burns: slow zoom so the clip feels like a reel, not a frozen photo
-    const vf =
-      `scale=900:1600:force_original_aspect_ratio=increase,` +
-      `crop=720:1280,` +
-      `zoompan=z='min(1.0+0.0012*on,1.25)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=720x1280:fps=30,` +
-      `format=yuv420p`;
-
-    try {
-      if (voiceFile) {
-        await execFileAsync(
-          'ffmpeg',
-          [
-            '-y',
-            '-loop',
-            '1',
-            '-i',
-            inPath,
-            '-i',
-            voiceFile,
-            '-vf',
-            vf,
-            '-t',
-            String(dur),
-            '-c:v',
-            'libx264',
-            '-pix_fmt',
-            'yuv420p',
-            '-c:a',
-            'aac',
-            '-ac',
-            '2',
-            '-ar',
-            '44100',
-            '-shortest',
-            '-movflags',
-            '+faststart',
-            outPath,
-          ],
-          { timeout: 120_000 },
-        );
-      } else {
-        await execFileAsync(
-          'ffmpeg',
-          [
-            '-y',
-            '-loop',
-            '1',
-            '-i',
-            inPath,
-            '-f',
-            'lavfi',
-            '-i',
-            `sine=frequency=220:sample_rate=44100:duration=${dur}`,
-            '-f',
-            'lavfi',
-            '-i',
-            `sine=frequency=330:sample_rate=44100:duration=${dur}`,
-            '-filter_complex',
-            `[0:v]${vf}[v];[1:a][2:a]amix=inputs=2:duration=longest,volume=0.08,afade=t=in:st=0:d=0.8,afade=t=out:st=${Math.max(1, dur - 1)}:d=0.8[a]`,
-            '-map',
-            '[v]',
-            '-map',
-            '[a]',
-            '-t',
-            String(dur),
-            '-c:v',
-            'libx264',
-            '-pix_fmt',
-            'yuv420p',
-            '-c:a',
-            'aac',
-            '-movflags',
-            '+faststart',
-            outPath,
-          ],
-          { timeout: 120_000 },
-        );
-      }
-      return await readFile(outPath);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `ffmpeg is required to turn AI images into TikTok videos (${msg}). Install ffmpeg, or provide a VideoUrl / AI video.`,
-      );
-    } finally {
-      await Promise.all(
-        [inPath, outPath, voiceAiff, voiceWav].map((p) =>
-          unlink(p).catch(() => undefined),
-        ),
-      );
     }
   }
 
@@ -934,15 +1075,17 @@ export class TikTokHandler implements NodeHandler {
       language = 'en';
     }
 
-    let durationSec = 7;
+    let durationSec = 10;
     const durMatch =
       text.match(/\b(\d{1,2})\s*(s|sec|secs|second|seconds)\b/i) ||
       text.match(/\b(\d{1,2})\s*s\b/i);
     if (durMatch) {
-      durationSec = Math.max(4, Math.min(Number(durMatch[1]) || 7, 12));
+      durationSec = Math.max(10, Math.min(Number(durMatch[1]) || 10, 30));
     } else if (/\b10\s*s\b|10s\b/i.test(text)) {
       durationSec = 10;
     }
+    // Clamp: min 10s, max 30s for creativity reels
+    durationSec = Math.max(10, Math.min(durationSec, 30));
 
     const topic = text
       .replace(/\b(in|language)\s*(english|urdu|hindi|arabic|roman\s*urdu)\b/gi, ' ')
@@ -954,86 +1097,110 @@ export class TikTokHandler implements NodeHandler {
       .replace(/\s+/g, ' ')
       .trim() || 'motivation success mindset';
 
-    const visualPrompt = `Vertical 9:16 cinematic TikTok reel about ${topic}, motivational energy, dramatic lighting, high quality, smooth motion, no text overlay`;
+    const isCartoon = /\b(cartoon|anime|toon|pixar|3d\s*cartoon)\b/i.test(text);
+    const visualPrompt = isCartoon
+      ? `Vertical 9:16 colorful cartoon animated look about ${topic}, cute characters, bold outlines, vibrant background, no text overlay`
+      : `Vertical 9:16 cinematic short video about ${topic}, dramatic lighting, high quality, smooth motion, no text overlay`;
 
     return { language, durationSec, topic, visualPrompt };
   }
 
-  private buildNarration(brief: {
-    language: 'en' | 'ur' | 'hi' | 'ar';
-    durationSec: number;
-    topic: string;
-  }): string {
-    // Spoken audio = ONE short motivation line only (never sheet prompt / brand / instructions)
-    const en = [
-      'Your only limit is the one you set for yourself.',
-      'Small steps every day become big results.',
-      'Discipline beats motivation when motivation fades.',
-      'Start before you feel ready.',
-      'Progress is better than perfection.',
-      'You do not have to be extreme, just consistent.',
-      'The hard days are building a stronger you.',
-      'Show up today. Future you will thank you.',
-      'Doubt kills more dreams than failure ever will.',
-      'Keep going. Quiet progress still counts.',
-      'One focused hour can change your whole week.',
-      'Be proud of how far you have already come.',
-      'Your comeback starts with one decision.',
-      'Stop waiting for perfect. Begin with possible.',
-      'Energy follows action. Move first.',
-      'You are closer than you think. Do not quit.',
-      'Win the morning, and you win the day.',
-      'Courage is doing it scared.',
-      'Make today count in one honest effort.',
-      'Believe it, then build it.',
-    ];
-    const ur = [
-      'Apni mehnat par yakeen rakho.',
-      'Chhote qadam bhi bari kamyabi banate hain.',
-      'Himmat rakho, raasta khud banega.',
-      'Aaj ka ek faisla kal badal sakta hai.',
-      'Thakna normal hai, rukna zaroori nahi.',
-      'Koshish jaari rakho, natija aayega.',
-      'Apne aap se wada karo: main rukunga nahi.',
-      'Mushkil waqt hi asal taqat banata hai.',
-      'Sapne dekhna kaafi nahi, amal zaroori hai.',
-      'Har subah naya mauqa hai. Istemal karo.',
-      'Kamzor feel hona theek hai, haar maanna nahi.',
-      'Khud par invest karo, koi aur nahi karega.',
-      'Aage badho, peeche mat dekho.',
-      'Sabr aur mehnat sab jeet late hain.',
-      'Tum kar sakte ho. Bas shuru karo.',
-    ];
-    const hi = [
-      'अपनी मेहनत पर भरोसा रखो।',
-      'छोटे कदम भी बड़ी सफलता बनाते हैं।',
-      'हिम्मत रखो, रास्ता खुद बनेगा।',
-      'आज का एक फैसला कल बदल सकता है।',
-      'कोशिश जारी रखो, नतीजा आएगा।',
-      'रुको मत। आगे बढ़ो।',
-      'सपने देखने से काम नहीं, अमल जरूरी है।',
-      'हर सुबह नया मौका है। इस्तेमाल करो।',
-      'तुम कर सकते हो। बस शुरू करो।',
-      'मेहनत कभी बेकार नहीं जाती।',
-    ];
-    const ar = [
-      'ثق بجهدك.',
-      'الخطوات الصغيرة تصنع نتائج كبيرة.',
-      'لا تتوقف. استمر.',
-      'ابدأ اليوم ولو كان صعباً.',
-      'أنت أقوى مما تظن.',
-    ];
+  /**
+   * Voice = user's content when available (Message / VideoPrompt / chat topic).
+   * Never invent random motivational lines when the user gave a subject.
+   */
+  private buildNarration(
+    brief: {
+      language: 'en' | 'ur' | 'hi' | 'ar';
+      durationSec: number;
+      topic: string;
+    },
+    sources?: {
+      message?: string;
+      videoPrompt?: string;
+      chatText?: string;
+      imagePrompt?: string;
+    },
+  ): string {
+    const candidates = [
+      sources?.message,
+      this.extractSpeakableContent(sources?.videoPrompt || ''),
+      this.extractSpeakableContent(sources?.chatText || ''),
+      this.extractSpeakableContent(sources?.imagePrompt || ''),
+      brief.topic && brief.topic !== 'motivation success mindset'
+        ? brief.topic
+        : '',
+    ]
+      .map((s) => String(s ?? '').trim())
+      .filter((s) => s && !this.isPlaceholderSheetMessage(s));
 
-    const pool =
-      brief.language === 'ur'
-        ? ur
-        : brief.language === 'hi'
-          ? hi
-          : brief.language === 'ar'
-            ? ar
-            : en;
-    const idx = Math.floor(Math.random() * pool.length);
-    return pool[idx] ?? en[0];
+    for (const raw of candidates) {
+      const spoken = this.narrationScript(raw);
+      if (
+        spoken &&
+        !this.isGenericFallbackLine(spoken) &&
+        !this.isPlaceholderSheetMessage(spoken)
+      ) {
+        return spoken;
+      }
+    }
+
+    // Last resort: speak the topic plainly (still content-based), not a random quote
+    const topic = String(brief.topic || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (topic && topic !== 'motivation success mindset' && topic.length >= 6) {
+      return topic.length > 280 ? `${topic.slice(0, 277)}…` : topic;
+    }
+    return 'Share your story today.';
+  }
+
+  /** Sheet / node placeholders that must never be spoken as the reel voice. */
+  private isPlaceholderSheetMessage(t: string): boolean {
+    return /cluster\s*valley\s*ai\s*automation\s*message|this is cluster valley|automation message|motivation short\s*[—-]|share your story today/i.test(
+      t,
+    );
+  }
+
+  /** Strip “generate video / post on TikTok” wrappers; keep the real subject text. */
+  private extractSpeakableContent(raw: string): string {
+    let t = String(raw ?? '').trim();
+    if (!t) return '';
+    t = t
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(
+        /\b(create|generate|make|banao|bana|please|pls|could you|can you)\b/gi,
+        ' ',
+      )
+      .replace(
+        /\b(a\s+)?(\d{1,2}\s*(s|sec|secs|second|seconds)\s+)?(cartoon\s+)?(motivational\s+)?(ai\s+)?(video|reel|short)\b/gi,
+        ' ',
+      )
+      .replace(
+        /\b(and\s+)?post(\s+it)?\s+(in|on|to)?\s*(the\s+)?(tiktok|youtube|shorts).*$/i,
+        ' ',
+      )
+      .replace(/\b(in|language)\s*(english|urdu|hindi|arabic|roman\s*urdu)\b/gi, ' ')
+      .replace(/\b\d{1,2}\s*(s|sec|secs|second|seconds)\b/gi, ' ')
+      .replace(/\b(tiktok|youtube|shorts|cluster\s*valley\s*ai)\b/gi, ' ')
+      .replace(/[#*_`]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    // Drop pure instruction leftovers
+    if (
+      !t ||
+      t.length < 8 ||
+      /^(prompt|excel|sheet|column|message|video\s*url)$/i.test(t)
+    ) {
+      return '';
+    }
+    return t;
+  }
+
+  private isGenericFallbackLine(t: string): boolean {
+    return /your only limit is the one you set|small steps every day become big results|start before you feel ready|progress is better than perfection|apni mehnat par yakeen|chhote qadam bhi bari/i.test(
+      t,
+    );
   }
 
   private pickSayVoice(language: string): string {
@@ -1049,24 +1216,29 @@ export class TikTokHandler implements NodeHandler {
   }
 
   private narrationScript(raw?: string): string {
-    // Keep exactly the motivation line — do not expand or append branding
-    const t = String(raw ?? '')
-      .replace(/https?:\/\/\S+/gi, ' ')
-      .replace(/\bcluster\s*valley\s*ai\b/gi, ' ')
-      .replace(/\b(create|generate|make|motivate\s+video|video\s+\d+\s*s?|tiktok|reel)\b/gi, ' ')
-      .replace(/[#*_`]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!t || t.length < 8) {
-      return 'Your only limit is the one you set for yourself.';
+    // Prefer user content; strip only URLs / brand / leftover instruction words
+    let t = this.extractSpeakableContent(String(raw ?? ''));
+    if (!t) {
+      t = String(raw ?? '')
+        .replace(/https?:\/\/\S+/gi, ' ')
+        .replace(/\bcluster\s*valley\s*ai\b/gi, ' ')
+        .replace(/[#*_`]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
     }
-    // If it still looks like a sheet instruction, replace with a clean line
+    if (!t || t.length < 8 || this.isPlaceholderSheetMessage(t)) {
+      return '';
+    }
+    // Pure meta-instructions with no subject left → empty (caller tries next candidate)
     if (
-      /create|generate|prompt|excel|sheet|column|post on|10s|seconds/i.test(t)
+      /^(create|generate|prompt|excel|sheet|column|post on|video prompt|image prompt)\b/i.test(
+        t,
+      ) &&
+      t.split(/\s+/).length < 6
     ) {
-      return 'Small steps every day become big results.';
+      return '';
     }
-    return t.length > 140 ? `${t.slice(0, 137)}…` : t;
+    return t.length > 280 ? `${t.slice(0, 277)}…` : t;
   }
 
   private async fileExists(path: string): Promise<boolean> {
@@ -1096,14 +1268,25 @@ export class TikTokHandler implements NodeHandler {
       return `Vertical 9:16 cinematic short video: ${cleaned}`;
     }
     if (/ai\s+video|video|reel|tiktok|motivat/i.test(t)) {
-      return 'Vertical 9:16 cinematic motivational short video, vibrant, high quality, social media reel, smooth motion';
+      return 'Vertical 9:16 cinematic short video, vibrant, high quality, social media reel, smooth motion';
     }
     return '';
   }
 
   private tiktokHint(raw: string): string | undefined {
-    if (/unaudited_client_can_only_post_to_private|SELF_ONLY/i.test(raw)) {
-      return 'Unaudited TikTok apps can only post privately (SELF_ONLY). Submit the app for audit to post publicly.';
+    if (
+      /unaudited_client_can_only_post_to_private|private_accounts|content-sharing-guidelines|integration guidelines/i.test(
+        raw,
+      )
+    ) {
+      return (
+        'Unaudited/Sandbox app: (1) Privacy on the node = SELF_ONLY. ' +
+        '(2) TikTok ACCOUNT must be Private (Profile → Menu → Settings → Privacy → Private account ON). ' +
+        '(3) Use a Sandbox target user. Public account + API post is blocked until TikTok audits the app.'
+      );
+    }
+    if (/spam|too many posts|minimize spam/i.test(raw)) {
+      return 'TikTok OpenAPI post limit hit for this creator in 24h — wait and try later, or post from the mobile app.';
     }
     if (/scope_not_authorized|video.publish|video.upload/i.test(raw)) {
       return 'Token missing video.publish (or video.upload). Re-authorize the TikTok user with that scope.';

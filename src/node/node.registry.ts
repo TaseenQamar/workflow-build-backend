@@ -45,6 +45,7 @@ import {
   TwitterHandler,
 } from './handlers/social-nodes.handlers';
 import { TikTokHandler } from './handlers/tiktok.handler';
+import { YoutubeHandler } from './handlers/youtube.handler';
 
 @Injectable()
 export class NodeRegistry {
@@ -92,6 +93,7 @@ export class NodeRegistry {
     whatsapp: WhatsAppHandler,
     twitter: TwitterHandler,
     tiktok: TikTokHandler,
+    youtube: YoutubeHandler,
   ) {
     for (const handler of [
       webhook,
@@ -135,6 +137,7 @@ export class NodeRegistry {
       whatsapp,
       twitter,
       tiktok,
+      youtube,
     ]) {
       this.handlers.set(handler.type, handler);
     }

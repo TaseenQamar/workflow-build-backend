@@ -318,6 +318,13 @@ export class ExecutionService {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const durationMs = Date.now() - start;
+      const partial =
+        err &&
+        typeof err === 'object' &&
+        'output' in err &&
+        (err as { output?: Record<string, unknown> }).output
+          ? (err as { output: Record<string, unknown> }).output
+          : undefined;
 
       await this.prisma.execution.update({
         where: { id: executionId },
@@ -327,6 +334,7 @@ export class ExecutionService {
           finishedAt: new Date(),
           durationMs,
           engine: 'LOCAL',
+          ...(partial ? { output: partial as object } : {}),
         },
       });
 
@@ -338,6 +346,7 @@ export class ExecutionService {
         engine: 'LOCAL',
         durationMs,
         error: message,
+        ...(partial ? { output: partial } : {}),
       };
     }
   }

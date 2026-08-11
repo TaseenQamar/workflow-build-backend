@@ -94,6 +94,13 @@ export class SchedulePassHandler implements NodeHandler {
         interval,
         triggeredAt: new Date().toISOString(),
         triggerType: 'schedule',
+        _scheduled: true,
+        scheduledAtLocal:
+          String(context.data['scheduledAtLocal'] ?? '').trim() ||
+          String(context.data['postStamp'] ?? '').trim(),
+        postStamp:
+          String(context.data['postStamp'] ?? '').trim() ||
+          String(context.data['scheduledAtLocal'] ?? '').trim(),
         // So AI Agent / Slack downstream have a user-facing message
         message: String(context.data['message'] ?? scheduledPrompt),
       },

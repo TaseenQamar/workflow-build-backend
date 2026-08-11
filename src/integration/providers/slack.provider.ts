@@ -275,8 +275,8 @@ export class SlackProvider {
     }
 
     this.logger.log(`Slack image uploaded to ${channelId}`);
-    return {
-      sent: true,
+      return {
+        sent: true,
       channel: channelId,
       message: caption,
       provider: 'slack',

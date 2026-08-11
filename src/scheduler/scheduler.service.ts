@@ -2,10 +2,13 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { ExecutionService } from '../execution/execution.service';
+import { formatScheduleStamp } from '../common/utils/schedule-stamp';
 
 @Injectable()
 export class SchedulerService implements OnModuleInit {
   private readonly logger = new Logger(SchedulerService.name);
+  /** Prevent overlapping LLM runs for the same workflow (every_minute). */
+  private readonly runningWorkflowIds = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -42,27 +45,45 @@ export class SchedulerService implements OnModuleInit {
         continue;
       }
 
+      if (this.runningWorkflowIds.has(schedule.workflowId)) {
+        this.logger.warn(
+          `Schedule SKIP (still running): ${schedule.workflow.name}`,
+        );
+        continue;
+      }
+
       this.logger.log(
         `Schedule FIRE: ${schedule.workflow.name} (${schedule.cron} ${schedule.timezone})`,
       );
 
+      this.runningWorkflowIds.add(schedule.workflowId);
+      // Mark attempt immediately so the same local minute does not double-fire
       try {
-        // Sync run — no Bull/Redis. Chat prompt not required.
-        await this.executionService.runWorkflow(
-          schedule.workflowId,
-          this.buildTriggerData(schedule.cron, schedule.timezone, now),
-          { async: false },
-        );
-
         await this.prisma.schedule.update({
           where: { id: schedule.id },
           data: { lastRunAt: now },
         });
+      } catch {
+        /* ignore */
+      }
+
+      try {
+        await this.executionService.runWorkflow(
+          schedule.workflowId,
+          {
+            ...this.buildTriggerData(schedule.cron, schedule.timezone, now),
+            workflowName: schedule.workflow.name,
+            workflowDescription: String(schedule.workflow.description ?? ''),
+          },
+          { async: false },
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         this.logger.error(
           `Schedule failed for ${schedule.workflowId}: ${msg}`,
         );
+      } finally {
+        this.runningWorkflowIds.delete(schedule.workflowId);
       }
     }
   }
@@ -86,16 +107,45 @@ export class SchedulerService implements OnModuleInit {
 
     const result = await this.executionService.runWorkflow(
       workflowId,
-      this.buildTriggerData(schedule.cron, schedule.timezone, now),
+      {
+        ...this.buildTriggerData(schedule.cron, schedule.timezone, now),
+        workflowName: schedule.workflow.name,
+        workflowDescription: String(schedule.workflow.description ?? ''),
+      },
       { async: false },
     );
 
     await this.prisma.schedule.update({
       where: { id: schedule.id },
-      data: { lastRunAt: now, active: true },
+      data: { lastRunAt: now },
     });
 
     return { ok: true, schedule, result };
+  }
+
+  async setActive(workflowId: string, active: boolean) {
+    const schedule = await this.prisma.schedule.findFirst({
+      where: { workflowId },
+    });
+    if (!schedule) {
+      return {
+        ok: false,
+        error:
+          'No schedule registered. Add a Schedule node, Save the workflow, then pause/resume.',
+      };
+    }
+    await this.prisma.schedule.update({
+      where: { id: schedule.id },
+      data: { active },
+    });
+    await this.prisma.workflow.update({
+      where: { id: workflowId },
+      data: { active },
+    });
+    this.logger.log(
+      `Schedule ${active ? 'RESUMED' : 'PAUSED'} for workflow ${workflowId}`,
+    );
+    return { ok: true, active, workflowId };
   }
 
   create(workflowId: string, cron: string, timezone = 'Asia/Karachi') {
@@ -111,25 +161,21 @@ export class SchedulerService implements OnModuleInit {
   }
 
   private buildTriggerData(cron: string, timezone: string, now: Date) {
+    const tz = timezone || 'Asia/Karachi';
+    const stamp = formatScheduleStamp(now, tz);
     return {
       _scheduled: true,
       triggerType: 'schedule',
       cron,
-      timezone,
+      timezone: tz,
       scheduledAt: now.toISOString(),
-      // Downstream Slack / Agent — no chat prompt required
-      message:
-        'Scheduled automation run. Execute the workflow actions now (Slack / Email / tools). Do not wait for a chat message.',
-      body: 'Scheduled automation run.',
+      scheduledAtLocal: stamp,
+      postStamp: stamp,
+      message: `Scheduled run at ${stamp}. Follow the Agent Schedule Prompt. Use attached Agent tools only.`,
+      body: `Scheduled run at ${stamp}.`,
     };
   }
 
-  /**
-   * Supports common crons:
-   *  - `M H * * *`  daily at H:M in timezone
-   *  - `* * * * *` every minute
-   *  - `0 * * * *` hourly
-   */
   private shouldRun(
     cron: string,
     lastRun: Date | null,
@@ -142,9 +188,9 @@ export class SchedulerService implements OnModuleInit {
     const [minPart, hourPart] = parts;
     const local = this.zonedParts(now, timezone);
 
+    // Once per local clock minute
     if (cron.trim() === '* * * * *') {
-      if (!lastRun) return true;
-      return now.getTime() - lastRun.getTime() >= 55_000;
+      return !this.alreadyRanThisLocalMinute(lastRun, now, timezone);
     }
 
     if (minPart === '0' && hourPart === '*') {

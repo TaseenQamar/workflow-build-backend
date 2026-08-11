@@ -6,6 +6,7 @@ import { ChatMemoryService } from '../memory/chat-memory.service';
 import { GoogleSheetsCredentialsStore } from './google-sheets-credentials.store';
 import { EmailCredentialsStore } from './email-credentials.store';
 import { SlackCredentialsStore } from './slack-credentials.store';
+import { VideoToolsStore } from './video-tools.store';
 import { GoogleSheetsService } from './providers/google-sheets.service';
 import { EmailProvider } from './providers/email.provider';
 import { SlackProvider } from './providers/slack.provider';
@@ -14,6 +15,16 @@ import { SetAiProviderDto } from './dto/set-ai-provider.dto';
 import { SaveLlmEndpointDto } from './dto/save-llm-endpoint.dto';
 import { SaveEmailCredentialsDto } from './dto/save-email-credentials.dto';
 import { SaveSlackCredentialsDto } from './dto/save-slack-credentials.dto';
+import { SavePollinationsCredentialsDto } from './dto/save-pollinations-credentials.dto';
+import {
+  SaveVideoToolDto,
+  SetVideoToolDto,
+} from './dto/save-video-tool.dto';
+import {
+  VIDEO_TOOL_PRESETS,
+  getVideoToolPreset,
+  isVideoToolName,
+} from './video-provider.catalog';
 
 @ApiTags('integrations')
 @Controller('api/integrations')
@@ -27,6 +38,7 @@ export class IntegrationController {
     private readonly emailProvider: EmailProvider,
     private readonly slackCreds: SlackCredentialsStore,
     private readonly slackProvider: SlackProvider,
+    private readonly videoTools: VideoToolsStore,
   ) {}
 
   @Get('status/ai')
@@ -285,6 +297,230 @@ export class IntegrationController {
       ...this.slackCreds.getStatus(),
       path: this.slackCreds.getFilePath(),
     };
+  }
+
+  @Get('status/pollinations')
+  @ApiOperation({ summary: 'Pollinations AI video key status (legacy alias)' })
+  getPollinationsStatus() {
+    const status = this.videoTools.getStatus('pollinations');
+    const preset = getVideoToolPreset('pollinations');
+    return {
+      ...status,
+      path: this.videoTools.getFilePath(),
+      loginUrl: preset.loginUrl,
+      keysUrl: preset.keysUrl,
+      defaultProvider: this.videoTools.getDefaultProvider(),
+    };
+  }
+
+  @Get('status/video-tools')
+  @ApiOperation({ summary: 'Video generation tools status + presets' })
+  getVideoToolsStatus() {
+    const active = this.videoTools.getDefaultProvider();
+    const status = this.videoTools.getStatus(active);
+    return {
+      ...status,
+      defaultProvider: active,
+      path: this.videoTools.getFilePath(),
+      presets: VIDEO_TOOL_PRESETS.map((p) => ({
+        ...p,
+        configured: this.videoTools.isConfigured(p.id),
+        model: this.videoTools.getModel(p.id),
+        maskedKey:
+          p.needsKey && this.videoTools.getApiKey(p.id)
+            ? this.videoTools.getStatus(p.id).maskedKey
+            : undefined,
+      })),
+    };
+  }
+
+  @Post('video-tools/provider')
+  @ApiOperation({ summary: 'Set active video generation tool (+ optional model)' })
+  setVideoToolProvider(@Body() body: SetVideoToolDto) {
+    if (!isVideoToolName(body.provider)) {
+      return { saved: false, message: `Unknown tool: ${body.provider}` };
+    }
+    try {
+      this.videoTools.setDefaultProvider(body.provider);
+      if (body.model?.trim()) {
+        this.videoTools.setModel(body.provider, body.model.trim());
+      }
+      return {
+        ...this.videoTools.getStatus(body.provider),
+        saved: true,
+        defaultProvider: body.provider,
+        model: this.videoTools.getModel(body.provider),
+        message: `Active video tool → ${getVideoToolPreset(body.provider).label}`,
+      };
+    } catch (err) {
+      return {
+        saved: false,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  @Post('video-tools/credentials')
+  @ApiOperation({ summary: 'Save API key / model for a video tool' })
+  saveVideoToolCredentials(@Body() body: SaveVideoToolDto) {
+    if (!isVideoToolName(body.provider)) {
+      return { saved: false, message: `Unknown tool: ${body.provider}` };
+    }
+    try {
+      if (body.provider !== 'local' && body.apiKey?.trim()) {
+        this.videoTools.saveKey(body.provider, body.apiKey.trim());
+      }
+      if (body.model?.trim()) {
+        this.videoTools.setModel(body.provider, body.model.trim());
+      }
+      const setActive =
+        body.setActive === true ||
+        body.setActive === 'true' ||
+        body.setActive === undefined;
+      if (setActive) {
+        this.videoTools.setDefaultProvider(body.provider);
+      }
+      const status = this.videoTools.getStatus(body.provider);
+      return {
+        ...status,
+        saved: true,
+        message: `${getVideoToolPreset(body.provider).label} saved${
+          setActive ? ' and set active' : ''
+        }`,
+        defaultProvider: this.videoTools.getDefaultProvider(),
+      };
+    } catch (err) {
+      return {
+        saved: false,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  @Post('video-tools/test')
+  @ApiOperation({ summary: 'Test the active (or given) video tool credentials' })
+  async testVideoTool(@Body() body: { provider?: string }) {
+    const provider = isVideoToolName(body?.provider)
+      ? body.provider
+      : this.videoTools.getDefaultProvider();
+    if (provider === 'local') {
+      return { ok: true, message: 'Local FFmpeg reel — no cloud key needed.' };
+    }
+    const key = this.videoTools.getApiKey(provider);
+    if (!key) {
+      return {
+        ok: false,
+        message: `No key for ${provider} — login and Save first.`,
+      };
+    }
+    try {
+      if (provider === 'pollinations') {
+        const res = await fetch('https://gen.pollinations.ai/image/models', {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${key}`,
+          },
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, message: 'Pollinations key rejected — paste a new key.' };
+        }
+        if (!res.ok) {
+          return { ok: false, message: `Pollinations HTTP ${res.status}` };
+        }
+        // Probe cheapest motion model — key can be valid while pollen balance is 0
+        const probePrompt = encodeURIComponent('a bird flying over water');
+        const probe = await fetch(
+          `https://gen.pollinations.ai/video/${probePrompt}?model=wan-fast&duration=4&aspectRatio=9%3A16&nologo=true`,
+          {
+            headers: {
+              Accept: 'video/mp4,*/*',
+              Authorization: `Bearer ${key}`,
+            },
+            signal: AbortSignal.timeout(45_000),
+          },
+        );
+        if (probe.status === 402) {
+          const body = await probe.text().catch(() => '');
+          return {
+            ok: false,
+            message:
+              'Key OK, but Pollinations pollen balance is 0. Earn free pollen via Quests at https://enter.pollinations.ai or buy ~$1. Then set model wan-fast (cheapest real motion ~0.05 pollen).',
+            detail: body.slice(0, 160),
+          };
+        }
+        if (probe.ok) {
+          return {
+            ok: true,
+            message:
+              'Pollinations OK — motion video ready (wan-fast). Keep some pollen balance.',
+          };
+        }
+        return {
+          ok: true,
+          message: `Pollinations key works (video probe HTTP ${probe.status}). If posts fail, check pollen balance / Quests.`,
+        };
+      }
+      if (provider === 'replicate') {
+        const res = await fetch('https://api.replicate.com/v1/account', {
+          headers: { Authorization: `Bearer ${key}` },
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (!res.ok) {
+          return { ok: false, message: `Replicate HTTP ${res.status} — check token.` };
+        }
+        return { ok: true, message: 'Replicate token works.' };
+      }
+      if (provider === 'fal') {
+        const res = await fetch('https://fal.ai/api/models?limit=1', {
+          headers: { Authorization: `Key ${key}` },
+          signal: AbortSignal.timeout(20_000),
+        });
+        // Some fal endpoints vary; 401 is definitive fail
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, message: 'fal.ai key rejected — paste a new key.' };
+        }
+        return {
+          ok: true,
+          message: `fal.ai key accepted (HTTP ${res.status}).`,
+        };
+      }
+      return { ok: false, message: `No test for ${provider}` };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  @Post('pollinations/credentials')
+  @ApiOperation({ summary: 'Save Pollinations API key (legacy)' })
+  savePollinationsCredentials(@Body() body: SavePollinationsCredentialsDto) {
+    try {
+      const result = this.videoTools.saveKey('pollinations', body.apiKey);
+      this.videoTools.setDefaultProvider('pollinations');
+      const status = this.videoTools.getStatus('pollinations');
+      return {
+        saved: result.saved,
+        message:
+          'Saved. Active video tool set to Pollinations for TikTok / YouTube.',
+        configured: status.configured,
+        source: status.source,
+        maskedKey: status.maskedKey,
+      };
+    } catch (err) {
+      return {
+        saved: false,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  @Post('pollinations/test')
+  @ApiOperation({ summary: 'Verify Pollinations API key (legacy)' })
+  async testPollinations() {
+    return this.testVideoTool({ provider: 'pollinations' });
   }
 
   @Post('slack/credentials')

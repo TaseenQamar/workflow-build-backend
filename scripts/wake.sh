@@ -89,9 +89,18 @@ fi
 echo "==> Waiting until tunnel is publicly reachable…"
 READY=0
 HOST="${URL#https://}"
+# 8.8.8.8 first — on some PK ISPs, 1.1.1.1 returns NXDOMAIN for *.trycloudflare.com
+resolve_ip() {
+  local h="$1"
+  local ip=""
+  ip="$(dig +short @"${DNS_RESOLVER:-8.8.8.8}" "$h" A 2>/dev/null | head -1 || true)"
+  if [ -z "$ip" ]; then
+    ip="$(dig +short @1.1.1.1 "$h" A 2>/dev/null | head -1 || true)"
+  fi
+  echo "$ip"
+}
 for i in $(seq 1 45); do
-  # Prefer public DNS — many home routers return NXDOMAIN for *.trycloudflare.com
-  IP="$(dig +short @"${DNS_RESOLVER:-1.1.1.1}" "$HOST" A 2>/dev/null | head -1 || true)"
+  IP="$(resolve_ip "$HOST")"
   if [ -n "$IP" ]; then
     CODE="$(curl -sS -m 8 --resolve "$HOST:443:$IP" -o /tmp/wake-tunnel-health.json -w '%{http_code}' "$URL/health" 2>/dev/null || echo 000)"
   else
@@ -104,28 +113,21 @@ for i in $(seq 1 45); do
   sleep 2
 done
 
+echo "$URL" > /tmp/workflow-tunnel-url.txt
+
 if [ "$READY" != "1" ]; then
   echo "WARNING: Tunnel URL printed but /health is not reachable yet (DNS may still be propagating)."
   echo "Wait 30–60s, then open: $URL/health"
   echo "If that fails, re-run: npm run wake"
 else
-  echo "Tunnel health OK: $(cat /tmp/wake-tunnel-health.json 2>/dev/null || true)"
+  echo "Tunnel health OK (via public DNS): $(cat /tmp/wake-tunnel-health.json 2>/dev/null || true)"
 fi
 
-# Detect broken local DNS (common cause of Vercel “Backend offline”)
+# Detect broken local DNS (common cause of Vercel / browser “Backend offline”)
 SYS_CODE="$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "$URL/health" 2>/dev/null || echo 000)"
+DNS_BROKEN=0
 if [ "$READY" = "1" ] && [ "$SYS_CODE" != "200" ]; then
-  echo ""
-  echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
-  echo " LOCAL DNS PROBLEM: this Mac cannot resolve $HOST"
-  echo " Tunnel works via public DNS (1.1.1.1), but your Wi‑Fi router DNS fails."
-  echo " Browsers (and Vercel) will show Backend Offline until you fix DNS."
-  echo ""
-  echo " Fix (macOS): System Settings → Network → Wi‑Fi → Details → DNS"
-  echo "   Add: 1.1.1.1 and 8.8.8.8  (remove only-router DNS if needed)"
-  echo " Then:  sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder"
-  echo " Test:  curl -sS $URL/health"
-  echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+  DNS_BROKEN=1
 fi
 
 echo ""
@@ -133,16 +135,46 @@ echo "=============================================="
 echo " Backend local:  http://127.0.0.1:3000"
 echo " Tunnel URL:     $URL"
 echo "=============================================="
-echo ""
-echo "BEST: open this exact link once (saves API URL automatically):"
-echo "  https://visual-automation-eight.vercel.app/?api=$URL"
-echo ""
-echo "Or Settings → Backend API URL → paste ONLY:"
-echo "  $URL"
-echo "Then click Save & Connect (not just paste)."
-echo ""
+
+if [ "$DNS_BROKEN" = "1" ]; then
+  echo ""
+  echo "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+  echo " TUNNEL IS UP — BUT THIS MAC DNS BLOCKS IT"
+  echo " Browser cannot open *.trycloudflare.com"
+  echo " (macOS resolver → NXDOMAIN). That is why"
+  echo " Settings shows Offline /health fails in Chrome."
+  echo ""
+  echo " FIX DNS NOW (required for tunnel + Vercel):"
+  echo "  1) System Settings → Network → Wi‑Fi → Details → DNS"
+  echo "  2) Click + and add:  8.8.8.8"
+  echo "  3) Click + and add:  1.1.1.1"
+  echo "  4) Apply / OK"
+  echo "  5) Terminal:"
+  echo "       sudo dscacheutil -flushcache"
+  echo "       sudo killall -HUP mDNSResponder"
+  echo "  6) Test (must print status ok):"
+  echo "       curl -sS $URL/health"
+  echo "  7) Then open that URL/health in Chrome"
+  echo ""
+  echo " UNTIL DNS IS FIXED — use local only:"
+  echo "  http://localhost:4200"
+  echo "  Settings → Use local backend"
+  echo "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+  echo ""
+else
+  echo ""
+  echo "BEST: open this exact link once (saves API URL automatically):"
+  echo "  https://visual-automation-eight.vercel.app/?api=$URL"
+  echo ""
+  echo "Or Settings → Backend API URL → paste ONLY:"
+  echo "  $URL"
+  echo "Then click Save & Connect (not just paste)."
+  echo ""
+  echo "Quick check in browser:  $URL/health"
+  echo "  Must show: {\"status\":\"ok\",...}"
+  echo ""
+fi
+
 echo "Do NOT paste old URLs. Each wake creates a NEW tunnel."
-echo ""
-echo "Quick check in browser first:  $URL/health"
-echo "  Must show: {\"status\":\"ok\",...}"
+echo "Saved: /tmp/workflow-tunnel-url.txt"
 echo ""

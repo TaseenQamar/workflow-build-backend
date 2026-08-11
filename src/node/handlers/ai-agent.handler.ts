@@ -27,6 +27,7 @@ import {
   TwitterHandler,
 } from './social-nodes.handlers';
 import { TikTokHandler } from './tiktok.handler';
+import { YoutubeHandler } from './youtube.handler';
 import {
   DiscordHandler,
   TelegramHandler,
@@ -61,6 +62,7 @@ export class AiAgentHandler implements NodeHandler {
     private readonly whatsappTool: WhatsAppHandler,
     private readonly twitterTool: TwitterHandler,
     private readonly tiktokTool: TikTokHandler,
+    private readonly youtubeTool: YoutubeHandler,
     private readonly telegramTool: TelegramHandler,
     private readonly discordTool: DiscordHandler,
     private readonly sheetMark: SheetPostMarkService,
@@ -338,6 +340,7 @@ export class AiAgentHandler implements NodeHandler {
                 'whatsapp',
                 'twitter',
                 'tiktok',
+                'youtube',
                 'telegram',
                 'discord',
                 'slack',
@@ -445,6 +448,7 @@ export class AiAgentHandler implements NodeHandler {
             'whatsapp',
             'twitter',
             'tiktok',
+            'youtube',
             'telegram',
             'discord',
           ] as const) {
@@ -502,6 +506,7 @@ export class AiAgentHandler implements NodeHandler {
           'whatsapp',
           'twitter',
           'tiktok',
+          'youtube',
           'telegram',
           'discord',
           'slack',
@@ -513,7 +518,7 @@ export class AiAgentHandler implements NodeHandler {
         (isScheduled ||
           this.wantsSocialPostIntent(userMessage) ||
           toolRuns.some((r) =>
-            /linkedin|facebook|instagram|whatsapp|twitter|tiktok|telegram|discord|send_slack/i.test(
+            /linkedin|facebook|instagram|whatsapp|twitter|tiktok|youtube|telegram|discord|send_slack/i.test(
               r.name,
             ),
           ));
@@ -533,6 +538,7 @@ export class AiAgentHandler implements NodeHandler {
                 'whatsapp',
                 'twitter',
                 'tiktok',
+                'youtube',
                 'telegram',
                 'discord',
                 'slack',
@@ -563,7 +569,7 @@ export class AiAgentHandler implements NodeHandler {
         context.data['_skipDownstreamSocial'] = false;
         // Chat brief wins for video topic/language/duration (Urdu, car racing, 10s, …)
         if (
-          /tik\s*tok|tiktok|reel|\bvideo\b|motivat|racing|generate|banao|bana\b|urdu|hindi|arabic|english/i.test(
+          /tik\s*tok|tiktok|you\s*tube|youtube|shorts|reel|\bvideo\b|motivat|racing|generate|banao|bana\b|urdu|hindi|arabic|english/i.test(
             userMessage,
           )
         ) {
@@ -1154,7 +1160,7 @@ export class AiAgentHandler implements NodeHandler {
                 },
                 durationSec: {
                   type: 'number',
-                  description: 'Target video length in seconds (4–12)',
+                  description: 'Target video length in seconds (10–30)',
                 },
                 imagePrompt: {
                   type: 'string',
@@ -1174,7 +1180,53 @@ export class AiAgentHandler implements NodeHandler {
           },
         };
       }
-      if (
+      
+      if (n.type === 'youtube') {
+        return {
+          type: 'function',
+          function: {
+            name,
+            description:
+              'Upload a YouTube Short (vertical video). For “generate AI video and post on YouTube”, pass videoPrompt (and optional message/title). Call after google_sheets when using a sheet row.',
+            parameters: {
+              type: 'object',
+              properties: {
+                message: {
+                  type: 'string',
+                  description: 'Title / description for the YouTube Short',
+                },
+                videoPrompt: {
+                  type: 'string',
+                  description:
+                    'AI video brief. Example: "create a motivate video 10s in Urdu". Include duration and language when the user asks.',
+                },
+                language: {
+                  type: 'string',
+                  description: 'Narration language: english, urdu, hindi, arabic',
+                },
+                durationSec: {
+                  type: 'number',
+                  description: 'Target video length in seconds (10–30)',
+                },
+                imagePrompt: {
+                  type: 'string',
+                  description:
+                    'Fallback image prompt if AI video is unavailable',
+                },
+                imageUrl: {
+                  type: 'string',
+                  description: 'Optional public HTTPS image URL',
+                },
+                videoUrl: {
+                  type: 'string',
+                  description: 'Optional public HTTPS mp4 URL',
+                },
+              },
+            },
+          },
+        };
+      }
+if (
         n.type === 'instagram' ||
         n.type === 'whatsapp' ||
         n.type === 'twitter' ||
@@ -1309,6 +1361,7 @@ export class AiAgentHandler implements NodeHandler {
       'whatsapp',
       'twitter',
       'tiktok',
+      'youtube',
       'telegram',
       'discord',
       'slack',
@@ -1334,6 +1387,7 @@ export class AiAgentHandler implements NodeHandler {
       'whatsapp',
       'twitter',
       'tiktok',
+      'youtube',
       'telegram',
       'discord',
       'slack',
@@ -1367,6 +1421,7 @@ export class AiAgentHandler implements NodeHandler {
         'whatsapp',
         'twitter',
         'tiktok',
+        'youtube',
         'telegram',
         'discord',
         'slack',
@@ -1487,7 +1542,7 @@ export class AiAgentHandler implements NodeHandler {
 
   private wantsSocialPostIntent(message: string): boolean {
     const m = String(message ?? '');
-    return /tik\s*tok|tiktok|linkedin|facebook|instagram|whatsapp|twitter|tweet|telegram|discord|slack|excel|google\s*sheet|sheet|post|bhejo|bhej|publish|share|caption|imageprompt|\bvideo\b|reel|generate|banao|bana\b|kro\b|daily\s+post|run\s+(this\s+)?flow/i.test(
+    return /tik\s*tok|tiktok|you\s*tube|youtube|shorts|linkedin|facebook|instagram|whatsapp|twitter|tweet|telegram|discord|slack|excel|google\s*sheet|sheet|post|bhejo|bhej|publish|share|caption|imageprompt|\bvideo\b|reel|generate|banao|bana\b|kro\b|daily\s+post|run\s+(this\s+)?flow/i.test(
       m,
     );
   }
@@ -1591,6 +1646,7 @@ export class AiAgentHandler implements NodeHandler {
       | 'whatsapp'
       | 'twitter'
       | 'tiktok'
+      | 'youtube'
       | 'telegram'
       | 'discord',
     toolRuns: Array<{ name: string; ok: boolean; summary: string }>,
@@ -1682,7 +1738,7 @@ export class AiAgentHandler implements NodeHandler {
     }
 
     const mentionsWork =
-      /\b(sheet|excel|row|rows|column|email|mail|e-mail|slack|linkedin|facebook|instagram|whatsapp|twitter|tiktok|telegram|discord|append|update|delete|remove|send|google|spreadsheet|notification|notify|image|picture|photo|generate|dall|tasveer|likho|likh|add\s+karo|update\s+karo|bhejo|bhej|row\s+add|nayi\s+row|naya\s+row)\b/i.test(
+      /\b(sheet|excel|row|rows|column|email|mail|e-mail|slack|linkedin|facebook|instagram|whatsapp|twitter|tiktok|youtube|telegram|discord|append|update|delete|remove|send|google|spreadsheet|notification|notify|image|picture|photo|generate|dall|tasveer|likho|likh|add\s+karo|update\s+karo|bhejo|bhej|row\s+add|nayi\s+row|naya\s+row)\b/i.test(
         text,
       );
     if (mentionsWork) return false;
@@ -1806,6 +1862,8 @@ export class AiAgentHandler implements NodeHandler {
                       ? this.twitterTool
                       : toolNode.type === 'tiktok'
                         ? this.tiktokTool
+                      : toolNode.type === 'youtube'
+                        ? this.youtubeTool
                       : toolNode.type === 'telegram'
                         ? this.telegramTool
                         : toolNode.type === 'discord'
@@ -1864,7 +1922,7 @@ export class AiAgentHandler implements NodeHandler {
           userMsg,
         ) || /\bget\b.+\brows?\b/i.test(userMsg);
       const wantsSocialPost =
-        /\b(facebook|linkedin|instagram|whatsapp|twitter|tiktok|slack|telegram|discord|post|bhejo|bhej|publish|share|image)\b/i.test(
+        /\b(facebook|linkedin|instagram|whatsapp|twitter|tiktok|youtube|slack|telegram|discord|post|bhejo|bhej|publish|share|image)\b/i.test(
           userMsg,
         );
       const wantsSlackPost =
@@ -2006,6 +2064,7 @@ export class AiAgentHandler implements NodeHandler {
       toolNode.type === 'whatsapp' ||
       toolNode.type === 'twitter' ||
       toolNode.type === 'tiktok' ||
+      toolNode.type === 'youtube' ||
       toolNode.type === 'telegram' ||
       toolNode.type === 'discord'
     ) {
@@ -2051,7 +2110,8 @@ export class AiAgentHandler implements NodeHandler {
           toolNode.type === 'instagram' ||
           toolNode.type === 'whatsapp' ||
           toolNode.type === 'twitter' ||
-      toolNode.type === 'tiktok' ||
+          toolNode.type === 'tiktok' ||
+          toolNode.type === 'youtube' ||
           toolNode.type === 'telegram' ||
           toolNode.type === 'discord'
         ) {
@@ -2073,7 +2133,8 @@ export class AiAgentHandler implements NodeHandler {
             toolNode.type === 'instagram' ||
             toolNode.type === 'whatsapp' ||
             toolNode.type === 'twitter' ||
-      toolNode.type === 'tiktok' ||
+            toolNode.type === 'tiktok' ||
+            toolNode.type === 'youtube' ||
             toolNode.type === 'telegram' ||
             toolNode.type === 'discord'
           ) {
@@ -2109,7 +2170,7 @@ export class AiAgentHandler implements NodeHandler {
         context.data['imageUrl'] = imageUrl;
       }
 
-      if (toolNode.type === 'tiktok') {
+      if (toolNode.type === 'tiktok' || toolNode.type === 'youtube') {
         const argVideoPrompt =
           args['videoPrompt'] != null ? String(args['videoPrompt']).trim() : '';
         const argVideoUrl =
@@ -2133,8 +2194,9 @@ export class AiAgentHandler implements NodeHandler {
         const dur =
           args['durationSec'] != null ? Number(args['durationSec']) : NaN;
         if (Number.isFinite(dur) && dur > 0) {
+          const clamped = Math.max(10, Math.min(Math.round(dur), 30));
           context.data['videoPrompt'] =
-            `${context.data['videoPrompt'] || videoPrompt} ${Math.round(dur)}s`.trim();
+            `${context.data['videoPrompt'] || videoPrompt} ${clamped}s`.trim();
         }
         if (/^https:\/\//i.test(argVideoUrl)) {
           data['videoUrl'] = argVideoUrl;
@@ -2166,6 +2228,7 @@ export class AiAgentHandler implements NodeHandler {
       const slack = out['slack'] as Record<string, unknown> | undefined;
       const linkedin = out['linkedin'] as Record<string, unknown> | undefined;
       const facebook = out['facebook'] as Record<string, unknown> | undefined;
+      const youtube = out['youtube'] as Record<string, unknown> | undefined;
 
       // Tool-type-aware summary — do NOT prefer leftover sheetSummary on email/slack tool
       let summary = result.error ?? 'ok';
@@ -2218,6 +2281,16 @@ export class AiAgentHandler implements NodeHandler {
         } else {
           summary = `Facebook failed: ${JSON.stringify(facebook['error'] ?? facebook['reason'] ?? facebook['imageError'] ?? 'unknown').slice(0, 280)}`;
         }
+      } else if (toolNode.type === 'youtube' && youtube && typeof youtube === 'object') {
+        if (youtube['posted'] === true) {
+          summary = `YouTube Short uploaded${youtube['videoId'] ? ' → ' + String(youtube['videoId']) : ''}`;
+        } else if (youtube['dryRun'] === true) {
+          summary = `YouTube dry-run: ${String(youtube['hint'] ?? 'preview only')}`;
+        } else if (youtube['skipped'] === true) {
+          summary = `YouTube skipped: ${String(youtube['reason'] ?? '')}`;
+        } else {
+          summary = `YouTube failed: ${String(youtube['error'] ?? youtube['hint'] ?? 'unknown').slice(0, 280)}`;
+        }
       } else if (toolNode.type === 'google_sheets') {
         summary =
           String(out['sheetSummary'] ?? '') ||
@@ -2240,6 +2313,7 @@ export class AiAgentHandler implements NodeHandler {
         toolNode.type === 'whatsapp' ||
         toolNode.type === 'twitter' ||
       toolNode.type === 'tiktok' ||
+        toolNode.type === 'youtube' ||
         toolNode.type === 'telegram' ||
         toolNode.type === 'discord'
       ) {

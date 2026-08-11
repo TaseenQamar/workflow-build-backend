@@ -7,6 +7,8 @@ import { LlmEndpointsStore } from './llm-endpoints.store';
 import { GoogleSheetsCredentialsStore } from './google-sheets-credentials.store';
 import { EmailCredentialsStore } from './email-credentials.store';
 import { SlackCredentialsStore } from './slack-credentials.store';
+import { PollinationsCredentialsStore } from './pollinations-credentials.store';
+import { VideoToolsStore } from './video-tools.store';
 import { SheetPostCursorStore } from './sheet-post-cursor.store';
 import { SheetPostMarkService } from './sheet-post-mark.service';
 import { OpenAiProvider } from './providers/openai.provider';
@@ -14,6 +16,7 @@ import { GeminiProvider } from './providers/gemini.provider';
 import { SlackProvider } from './providers/slack.provider';
 import { EmailProvider } from './providers/email.provider';
 import { GoogleSheetsService } from './providers/google-sheets.service';
+import { VideoGenerationService } from './providers/video-generation.service';
 
 @Module({
   controllers: [IntegrationController],
@@ -25,6 +28,8 @@ import { GoogleSheetsService } from './providers/google-sheets.service';
     GoogleSheetsCredentialsStore,
     EmailCredentialsStore,
     SlackCredentialsStore,
+    PollinationsCredentialsStore,
+    VideoToolsStore,
     SheetPostCursorStore,
     SheetPostMarkService,
     OpenAiProvider,
@@ -32,6 +37,7 @@ import { GoogleSheetsService } from './providers/google-sheets.service';
     SlackProvider,
     EmailProvider,
     GoogleSheetsService,
+    VideoGenerationService,
   ],
   exports: [
     IntegrationService,
@@ -43,6 +49,9 @@ import { GoogleSheetsService } from './providers/google-sheets.service';
     GoogleSheetsCredentialsStore,
     EmailCredentialsStore,
     SlackCredentialsStore,
+    PollinationsCredentialsStore,
+    VideoToolsStore,
+    VideoGenerationService,
     SheetPostCursorStore,
     SheetPostMarkService,
   ],

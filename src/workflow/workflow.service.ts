@@ -59,8 +59,8 @@ export class WorkflowService {
     this.validateDefinition(dto.definition);
 
     const hasSchedule = dto.definition.nodes.some((n) => n.type === 'schedule');
-    // Schedule workflows must be Active so cron can fire without chat
-    const active = hasSchedule ? true : (dto.active ?? false);
+    // Respect Active checkbox — user can pause schedule posting
+    const active = dto.active ?? (hasSchedule ? true : false);
 
     const workflow = await this.prisma.workflow.create({
       data: {
@@ -87,11 +87,13 @@ export class WorkflowService {
 
     const definition = dto.definition ?? this.getDefinition(existing);
     const hasSchedule = definition.nodes.some((n) => n.type === 'schedule');
-    const active = hasSchedule
-      ? true
-      : dto.active !== undefined
+    // Respect Active from editor (false = pause cron / stop posting)
+    const active =
+      dto.active !== undefined
         ? dto.active
-        : existing.active;
+        : hasSchedule
+          ? existing.active
+          : existing.active;
 
     await this.prisma.workflow.update({
       where: { id },

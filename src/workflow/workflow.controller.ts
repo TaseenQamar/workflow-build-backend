@@ -11,6 +11,7 @@ import {
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { WorkflowService } from './workflow.service';
+import { WorkflowChatThreadService } from './workflow-chat-thread.service';
 import {
   CreateWorkflowDto,
   ExecuteWorkflowDto,
@@ -25,6 +26,7 @@ export class WorkflowController {
   constructor(
     private readonly workflowService: WorkflowService,
     private readonly executionService: ExecutionService,
+    private readonly chatThreads: WorkflowChatThreadService,
   ) {}
 
   @Get()
@@ -61,11 +63,18 @@ export class WorkflowController {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
     const send = (payload: Record<string, unknown>) => {
+      if (res.writableEnded) return;
       res.write(`data: ${JSON.stringify(payload)}\n\n`);
     };
+
+    // Keep proxies / browsers from closing long video generations
+    const heartbeat = setInterval(() => {
+      send({ type: 'ping', t: Date.now() });
+    }, 8_000);
 
     try {
       const result = await this.executionService.executeDefinition(
@@ -81,9 +90,10 @@ export class WorkflowController {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       send({ type: 'error', error: message });
+    } finally {
+      clearInterval(heartbeat);
+      if (!res.writableEnded) res.end();
     }
-
-    res.end();
   }
 
   @Get(':id')
@@ -116,5 +126,52 @@ export class WorkflowController {
     return this.executionService.runWorkflow(id, dto.triggerData ?? {}, {
       async: dto.async ?? false,
     });
+  }
+
+  @Get(':id/chats')
+  @ApiOperation({ summary: 'List saved chat threads for this workflow' })
+  listChats(@Param('id') id: string) {
+    return this.chatThreads.list(id);
+  }
+
+  @Post(':id/chats')
+  @ApiOperation({ summary: 'Create a new chat thread' })
+  createChat(
+    @Param('id') id: string,
+    @Body() body: { title?: string; messages?: unknown[] },
+  ) {
+    return this.chatThreads.create(id, {
+      title: body?.title,
+      messages: body?.messages as
+        | import('./workflow-chat-thread.service').UiChatMessage[]
+        | undefined,
+    });
+  }
+
+  @Get(':id/chats/:chatId')
+  @ApiOperation({ summary: 'Load one chat thread with messages' })
+  getChat(@Param('id') id: string, @Param('chatId') chatId: string) {
+    return this.chatThreads.get(id, chatId);
+  }
+
+  @Put(':id/chats/:chatId')
+  @ApiOperation({ summary: 'Save chat messages / title' })
+  saveChat(
+    @Param('id') id: string,
+    @Param('chatId') chatId: string,
+    @Body() body: { title?: string; messages?: unknown[] },
+  ) {
+    return this.chatThreads.save(id, chatId, {
+      title: body?.title,
+      messages: body?.messages as
+        | import('./workflow-chat-thread.service').UiChatMessage[]
+        | undefined,
+    });
+  }
+
+  @Delete(':id/chats/:chatId')
+  @ApiOperation({ summary: 'Delete a chat thread' })
+  deleteChat(@Param('id') id: string, @Param('chatId') chatId: string) {
+    return this.chatThreads.remove(id, chatId);
   }
 }

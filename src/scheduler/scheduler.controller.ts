@@ -33,4 +33,16 @@ export class SchedulerController {
   runNow(@Param('workflowId') workflowId: string) {
     return this.scheduler.runNow(workflowId);
   }
+
+  @Post(':workflowId/pause')
+  @ApiOperation({ summary: 'Pause cron — stop automatic posting' })
+  pause(@Param('workflowId') workflowId: string) {
+    return this.scheduler.setActive(workflowId, false);
+  }
+
+  @Post(':workflowId/resume')
+  @ApiOperation({ summary: 'Resume cron — allow automatic posting' })
+  resume(@Param('workflowId') workflowId: string) {
+    return this.scheduler.setActive(workflowId, true);
+  }
 }

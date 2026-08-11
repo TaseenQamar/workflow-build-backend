@@ -76,10 +76,17 @@ export class ExecutionEngineService {
         const result = await handler.execute(currentNode, context);
         const durationMs = Date.now() - nodeStart;
 
+        // Always keep latest output (needed when agent soft-fails a social tool)
+        if (result.output && typeof result.output === 'object') {
+          context.data = result.output;
+          lastOutput = result.output;
+        }
+
         if (result.error) {
           await this.finishNodeLog(logId, {
             status: NodeExecutionStatus.FAILED,
             error: result.error,
+            output: lastOutput as object,
             durationMs,
           });
           context.onNodeEvent?.({
@@ -89,11 +96,12 @@ export class ExecutionEngineService {
             nodeLabel: currentNode.label,
             error: result.error,
           });
-          throw new Error(result.error);
+          const err = new Error(result.error) as Error & {
+            output?: Record<string, unknown>;
+          };
+          err.output = lastOutput;
+          throw err;
         }
-
-        context.data = result.output;
-        lastOutput = result.output;
 
         await this.finishNodeLog(logId, {
           status: NodeExecutionStatus.SUCCESS,
@@ -115,10 +123,18 @@ export class ExecutionEngineService {
         );
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        const partial =
+          err &&
+          typeof err === 'object' &&
+          'output' in err &&
+          (err as { output?: Record<string, unknown> }).output
+            ? (err as { output: Record<string, unknown> }).output
+            : undefined;
         await this.finishNodeLog(logId, {
           status: NodeExecutionStatus.FAILED,
           error: message,
           durationMs: Date.now() - nodeStart,
+          ...(partial ? { output: partial as object } : {}),
         });
         if (currentNode) {
           context.onNodeEvent?.({
@@ -128,6 +144,13 @@ export class ExecutionEngineService {
             nodeLabel: currentNode.label,
             error: message,
           });
+        }
+        if (partial) {
+          const wrapped = new Error(message) as Error & {
+            output?: Record<string, unknown>;
+          };
+          wrapped.output = partial;
+          throw wrapped;
         }
         throw err;
       }
